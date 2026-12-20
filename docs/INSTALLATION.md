@@ -55,7 +55,7 @@ Menu names below are those of the English interface (*Settings › Language and 
    `recovery-original.img` (16 MB each): **keep them safe, they are your only way back.**
 
    > **SKMC 1100 A1** (label under the robot, system image `v4.3a_2022-09-15`), and an **SKMC 1200
-   > D4** or some **SKMC 1200 C3** with the same `spm188a` board (the script's `-Step backup` names the
+   > D4** or **E5**, or some **SKMC 1200 C3**, with the same `spm188a` board (the script's `-Step backup` names the
    > board it sees, [#115](https://github.com/Wuki60/MrCuisineVibeConnect/issues/115)): the TWRP of the
    > reference guide carries a 2018 kernel built for the SKMC 1200's board, and on this robot it
    > starts without touch. Before step 4, rebuild TWRP around your own kernel: put the two backups
@@ -101,18 +101,18 @@ Menu names below are those of the English interface (*Settings › Language and 
 To undo the root: flash `boot-original.img` into `boot` with SP Flash Tool (and
 `recovery-original.img` into `recovery` to remove TWRP).
 
-Optional, so you no longer need the cable: enable ADB over Wi-Fi.
+Optional, so you no longer need the cable: enable ADB over Wi-Fi, until the next restart of the robot.
 
 ```
-adb shell su -c "setprop persist.adb.tcp.port 5555"
-adb reboot
+adb tcpip 5555
 ```
 
-Only do this on your home network. Because step 2.1 already installed your PC's
-`%USERPROFILE%\.android\adbkey.pub` into Android's authorized keys, only your paired PC can connect
-and run commands (unpaired devices on the local network are refused). Once enabled, you can
-disconnect the USB cable and perform all subsequent steps and updates over Wi-Fi
-(`tools\install-robot.ps1 -Ip <robot IP>`).
+Once Toque is installed, *Settings › Advanced › ADB over Wi-Fi* on the robot's screen turns it on or
+off without the cable; Toque turns it off at every restart (0.14.0 and later), so turn it on again
+after one. Only do this on your home network: your PC's `%USERPROFILE%\.android\adbkey.pub`, saved by
+step 2.1, lets it run any command on the robot, and an unknown computer brings up *Allow USB
+debugging?* on the robot's screen (refuse it if it is not yours). Once enabled, you can disconnect the
+USB cable and perform the next steps and updates over Wi-Fi (`tools\install-robot.ps1 -Ip <robot IP>`).
 
 ## 3. Install Toque
 

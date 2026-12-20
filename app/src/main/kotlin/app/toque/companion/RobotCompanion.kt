@@ -62,7 +62,10 @@ class RobotCompanion(private val app: ToqueApp) {
 
     val hub: CompanionHub = CompanionHub(RobotHost(app, main, { name -> fireRemoteStart(name) }, { stopGuidedRecipe() },
         { accent, light -> appearanceFromPhone(accent, light) }),
-        store = FileStore(File(dir, "telephones.json")), log = { line -> app.log.write("compagnon", line) })
+        store = FileStore(File(dir, "telephones.json")),
+        // Même réglage que ControllerConfig(requireBowl) dans MachineService : tenir les deux à jour ensemble.
+        requireBowl = app.prefs.requireBowl,
+        log = { line -> app.log.write("compagnon", line) })
 
     init {
         hub.setRemoteStart(app.prefs.remoteStart)
@@ -98,14 +101,16 @@ class RobotCompanion(private val app: ToqueApp) {
         val r = if (a != null && !a.isFinishing) a.appearanceFromPhone(accent, light) else {
             if (light != null) app.prefs.lightTheme = light
             if (accent != null) app.prefs.accentColor = accent
-            Ui.setTheme(app.prefs.lightTheme)
-            Ui.setAccent(if (app.prefs.accentColor != 0) app.prefs.accentColor else Ui.ACCENTS[0])
+            Ui.applyPreferences(app.prefs)
             refreshRobot()
             CommandResult.OK
         }
         if (r.ok) app.log.write("compagnon", "apparence changée depuis un téléphone")
         return r
     }
+
+    /** Réglage « Exiger la détection du bol » : appelé quand il change sur le robot, en même temps que le contrôleur. */
+    fun setRequireBowl(on: Boolean) = hub.setRequireBowl(on)
 
     /** Réglage « Lancement depuis le téléphone » : enregistré et donné au hub (la permission change aussitôt). */
     fun setRemoteStart(on: Boolean) {
@@ -161,6 +166,7 @@ class RobotCompanion(private val app: ToqueApp) {
         } catch (_: Exception) {
             ""
         }
+        // Keep the legacy wire vocabulary: named dark palettes report dark, never their local ID.
         hub.updateRobot(RobotInfo(appVersion = version, language = I18n.code,
             accent = String.format(java.util.Locale.ROOT, "#%06X", Ui.ACCENT and 0xFFFFFF),
             theme = if (Ui.light) "light" else "dark"))

@@ -24,6 +24,7 @@ import app.toque.ui.Screen
 import app.toque.ui.TempRing
 import app.toque.ui.Ui
 import app.toque.ui.ValueCard
+import app.toque.ui.ValueKeypad
 
 /**
  * Cuisson manuelle. Les réglages incompatibles sont corrigés à la saisie (vitesse limitée en
@@ -109,6 +110,7 @@ class ManualScreen(
             card.onSelect = { selected = i; refresh() }
             card.onMinus = { change(i, -1) }
             card.onPlus = { change(i, 1) }
+            card.onEdit = { typeValue(i) }
             cards.addView(card, LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { if (i < 2) rightMargin = Ui.u(14) })
         }
         left.addView(cards, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
@@ -129,7 +131,8 @@ class ManualScreen(
         root.addView(left, LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { rightMargin = Ui.u(20) })
 
         val right = Ui.vertical(c, Gravity.CENTER_HORIZONTAL)
-        right.background = Ui.round(Ui.SURFACE, 26f)
+        right.background = if (Ui.theme.raisedControls) Ui.reliefSurface(26f) else Ui.round(Ui.SURFACE, 26f)
+        if (Ui.theme.raisedControls) right.elevation = Ui.uf(Ui.theme.cardElevation)
         right.setPadding(Ui.u(18), Ui.u(14), Ui.u(18), Ui.u(18))
         ring = TempRing(c)
         right.addView(ring, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
@@ -147,10 +150,25 @@ class ManualScreen(
         return root
     }
 
-    private fun change(card: Int, dir: Int) {
+    private fun change(card: Int, dir: Int) = applyEdit(card, set.change(card, dir))
+
+    /**
+     * Le pavé numérique d'une carte déjà choisie (0 durée, 1 température, 2 vitesse) : la valeur tapée est
+     * ramenée dans les règles de la molette, chaque correction dite par un message, puis suit le même chemin.
+     */
+    private fun typeValue(card: Int) {
+        when (card) {
+            0 -> ValueKeypad.time(a, seconds, set.limits.minSeconds, set.maxSeconds) { applyEdit(0, set.withSeconds(it)) }
+            1 -> ValueKeypad.temperature(a, set.tempC, set.limits.temperaturesC.first(), set.limits.temperaturesC.last()) {
+                applyEdit(1, set.withTypedCelsius(it))
+            }
+            else -> ValueKeypad.speed(a, speed, set.speedRange) { applyEdit(2, set.withTypedSpeed(it)) }
+        }
+    }
+
+    private fun applyEdit(card: Int, e: ManualSettings.Edit) {
         val s = a.snapshot
         val old = set
-        val e = set.change(card, dir)
         set = e.settings
         for (m in e.messages) a.toast(m)
         val liveEdit = following && s.kind?.name == "MANUAL"

@@ -94,6 +94,7 @@ class RecipeScreen(a: MainActivity, val recipe: Recipe) : Screen(a) {
         val community = recipe.source == RecipeSource.COMMUNITY
         if (recipe.source == RecipeSource.USER) byline += tr("Ma recette")
         else if (recipe.source == RecipeSource.MEALIE) byline += tr("Depuis Mealie")
+        else if (recipe.source == RecipeSource.TANDOOR) byline += tr("Depuis Tandoor")
         else if (community) byline += if (recipe.author.isNotBlank()) tr("Communauté toqueapp.org · par %s", recipe.author) else tr("Communauté toqueapp.org")
         else if (recipe.author.isNotBlank()) byline += tr("Par %s", authorName(recipe.author))
         // Recette de la communauté : sa langue seulement si ce n'est pas celle de l'interface.
@@ -630,10 +631,10 @@ class RecipeScreen(a: MainActivity, val recipe: Recipe) : Screen(a) {
         s.machine?.let { m ->
             val ok = m.valid
             chips.addView(Ui.chip(c, m.summary, if (ok) Icon.Kind.POT else Icon.Kind.WARNING,
-                if (ok) Ui.ACCENT_INK else Ui.WARN, if (ok) Ui.ACCENT_DIM else 0x33FFC14D, 15f), Ui.lp(Ui.WRAP, Ui.WRAP, r = 8))
+                if (ok) Ui.ACCENT_INK else Ui.WARN, if (ok) Ui.ACCENT_DIM else Ui.WARN_DIM, 15f), Ui.lp(Ui.WRAP, Ui.WRAP, r = 8))
         }
         if (own != null && !own.trusted && s.machine != null) {
-            chips.addView(Ui.chip(c, tr("Du téléphone : à vérifier"), Icon.Kind.PHONE, Ui.WARN, 0x33FFC14D, 15f))
+            chips.addView(Ui.chip(c, tr("Du téléphone : à vérifier"), Icon.Kind.PHONE, Ui.WARN, Ui.WARN_DIM, 15f))
         } else if (own != null) {
             chips.addView(Ui.chip(c, if (s.machine == null) tr("Mon réglage : sans le robot") else tr("Mon réglage"), Icon.Kind.EDIT,
                 Ui.ACCENT_INK, Ui.SURFACE2, 15f))
@@ -675,6 +676,8 @@ class RecipeScreen(a: MainActivity, val recipe: Recipe) : Screen(a) {
             tr("Toque crée une copie de cette recette dans Mes recettes, telle qu'elle est affichée, pour que vous la modifiiez. La recette de la communauté reste telle quelle.")
             else if (recipe.source == RecipeSource.MEALIE)
             tr("Toque crée une copie de cette recette dans Mes recettes, telle qu'elle est affichée, pour que vous la modifiiez. La recette reste telle quelle dans Mealie.")
+            else if (recipe.source == RecipeSource.TANDOOR)
+            tr("Toque crée une copie de cette recette dans Mes recettes, telle qu'elle est affichée, pour que vous la modifiiez. La recette reste telle quelle dans Tandoor.")
             else tr("Toque crée une copie de cette recette dans Mes recettes, telle qu'elle est affichée, pour que vous la modifiiez. La recette Lidl reste telle quelle."),
             tr("Créer ma version"), icon = Icon.Kind.EDIT) {
             a.push(RecipeEditScreen(a, UserRecipes.copyOf(shown), isNew = true))

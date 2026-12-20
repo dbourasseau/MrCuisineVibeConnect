@@ -14,12 +14,16 @@ Windows), [docs/MACOS.en.md](docs/MACOS.en.md) (Connect, macOS), [docs/LINUX.en.
 
 Toque runs on two Lidl robots that look alike but have different tablets, protocols and install
 procedures. **Before anything else, ask the person to read the model on the label under the robot**
-(it starts with `SKMC` or `SKMS`), and follow the matching line:
+(it starts with `SKMC` or `SKMS`), and follow the matching line.
+
+**Gate: until the person has read the label and you have repeated the model back to them and they
+confirmed it, do nothing else**: no download, no `prepare`, no driver, no script, no prerequisite of
+either robot. On a Smart, an agent once prepared the Connect's files before the label was read (#59).
 
 | Label under the robot | Robot | Tablet | Follow | Toque APK |
 |---|---|---|---|---|
 | **SKMC 1200** (A1, B2, C3) | Monsieur Cuisine **Connect** | Android 6.0 | This guide, from *What you are doing* | `Toque-X.Y.Z.apk` |
-| **SKMC 1100 A1**, **SKMC 1200 D4**, some **SKMC 1200 C3** | Monsieur Cuisine **Connect** | Android 6.0 | This guide, with the extra step `own-twrp` (board `spm188a`; on a C3 the backup decides, see *Which TWRP*) | `Toque-X.Y.Z.apk` |
+| **SKMC 1100 A1**, **SKMC 1200 D4**, **SKMC 1200 E5**, some **SKMC 1200 C3** | Monsieur Cuisine **Connect** | Android 6.0 | This guide, with the extra step `own-twrp` (board `spm188a`; on a C3 the backup decides, see *Which TWRP*) | `Toque-X.Y.Z.apk` |
 | **SKMS 1200** (A1, MediaTek board) | Monsieur Cuisine **Smart** (in test) | Android 8.1 | *Monsieur Cuisine Smart (SKMS 1200)* below | `Toque-smart-X.Y.Z.apk` |
 | **SKMS 1200 C1** (Allwinner board, Android 10) | Monsieur Cuisine **Smart** | Android 10 | **Stop**: not supported yet; the Smart root guide does not apply (another board, its PC shows it as `VID_1F3A&PID_EFE8`). Point to [#59](https://github.com/Wuki60/MrCuisineVibeConnect/issues/59) | none |
 | anything else | unknown | | Stop. Ask the person to open an issue with a photo of the label | |
@@ -30,7 +34,9 @@ procedures. **Before anything else, ask the person to read the model on the labe
   `com.tecpal.device.mc30` (Smart). If the label and the tablet disagree, stop and ask.
 - **Never run `tools\setup\toque-setup.ps1` or `tools/setup/toque-setup.sh` on a Smart.** Their
   TWRP, scatter file and partition addresses are the Connect's: written to a Smart, they can leave
-  its tablet unusable.
+  its tablet unusable. One exception, on Windows: `-Step prepare` only downloads (nothing is written
+  to the robot), and its MediaTek driver and SP Flash Tool also work for the Smart (#59). Never use its
+  TWRP or scatter file there.
 - **Each robot has its own APK; never swap them.** The Smart's APK runs in the virtual machine's
   safe mode, which its Android 8.1 needs (its JIT compiler miscompiles some code) and which would make
   a Connect much slower. Once installed, *Settings › Updates* takes the right one by itself.
@@ -121,7 +127,7 @@ A log is kept in `C:\Toque\setup-log.txt`, state in `C:\Toque\state.json`.
 | 7 | `android` | agent + person | Checks Magisk, installs its app; the person taps **Grant** on the robot once. Reads `boot` and `recovery` back and stops if they are not what `flash-root` wrote. |
 | 8 | `install` | agent | Installs Toque and checks that the file on the robot is the one sent, allows it in Magisk, installs the boot script, starts it. |
 | 9 | first run | person | *Which robot is this?*: **Monsieur Cuisine Connect**. Empty bowl: Settings › Advanced › Machine › Real machine › Apply (in demo mode a dot marks *Advanced* in the menu on the left of Settings). Success: badge **not** in demo mode **and** journal line showing the real link, e.g. `liaison ouverte : Base moteur (/dev/ttyMT…)`; then manual cooking 10 s speed 2. |
-| 10 | `wifi` | agent | ADB over Wi-Fi (port 5555), so the cable can go and the cover go back on. |
+| 10 | `wifi` | agent | ADB over Wi-Fi (port 5555), so the cable can go and the cover go back on. Toque turns it off at every restart: after one, *Settings › Advanced › ADB over Wi-Fi* on the robot turns it on again. |
 | 11 | `cleanup` | agent + person | Removes the MediaTek driver; the person can turn memory integrity back on. |
 
 Then: Toque › Settings › Recipes › Lidl › **Sync** (about 15 minutes the first time). The recipe count
@@ -151,7 +157,8 @@ rebuilt around its own kernel.
   for) or `-Twrp guide`. `-Twrp guide` is refused on an SKMC 1100 A1. Ask them to report the model
   and the project name in an issue.
 
-The label is not enough: every **SKMC 1200 D4** and some **SKMC 1200 C3** (one made in 03/2020,
+The label is not enough: every **SKMC 1200 D4** and **SKMC 1200 E5** (firmware v4.2a, installed end to end from
+a Mac and from Linux, [#139](https://github.com/Wuki60/MrCuisineVibeConnect/issues/139)) and some **SKMC 1200 C3** (one made in 03/2020,
 [#115](https://github.com/Wuki60/MrCuisineVibeConnect/issues/115)) have the `spm188a` board too. The
 script reads it from the backup and takes the same path as on an SKMC 1100 A1; tell the person which
 board it saw. On such a C3, one owner reports in #115 that the rest went through like on an SKMC 1100 A1.
@@ -267,7 +274,7 @@ Same rules, safety checks and robot steps as Windows above, with these differenc
     uses mtkclient if nothing boots).
 - **Which TWRP**: the macOS script reads the board from the backup in `flash-twrp` and stops, before
   anything is written, unless the guide's TWRP suits it (project `l706_dfbh_v_695`) or `own-twrp`
-  was run. Project `spm188a` (**SKMC 1100 A1**, and the **SKMC 1200 D4** too: the label is not
+  was run. Project `spm188a` (**SKMC 1100 A1**, and the **SKMC 1200 D4** and **E5** too: the label is not
   enough) needs `own-twrp` after `backup` and before `flash-twrp` (the guide's TWRP has no touch
   there). For a project the guide does not know, relay the message and let the person decide.
 - **Install**: `install` picks the highest `Toque-X.Y.Z.apk` version in `~/Toque/downloads` (never

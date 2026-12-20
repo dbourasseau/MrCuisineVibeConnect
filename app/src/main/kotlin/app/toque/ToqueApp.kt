@@ -28,6 +28,7 @@ open class ToqueApp : Application() {
     val site: app.toque.site.SiteAccount by lazy { app.toque.site.SiteAccount(this) }
     /** Serveur Mealie relié (recettes auto-hébergées, en lecture seule). */
     val mealie: app.toque.mealie.MealieAccount by lazy { app.toque.mealie.MealieAccount(this) }
+    val tandoor: app.toque.tandoor.TandoorAccount by lazy { app.toque.tandoor.TandoorAccount(this) }
     /** Toque Compagnon (téléphones sur le Wi-Fi) ; processus de l'interface seulement, null s'il n'a pas pu démarrer. */
     var companion: RobotCompanion? = null
         private set
@@ -38,8 +39,7 @@ open class ToqueApp : Application() {
         log = Logbook(this)
         LanguageFiles.install(this, log)
         I18n.select(I18n.resolve(prefs.language, Locale.getDefault().language).code)
-        app.toque.ui.Ui.setTheme(prefs.lightTheme)
-        app.toque.ui.Ui.setAccent(prefs.accentColor)
+        app.toque.ui.Ui.applyPreferences(prefs)
         // Robot choisi : lu par le cœur (recettes, réglages proposés), dans les deux processus.
         RobotProfiles.active = prefs.robot
         // Racines récentes absentes d'Android 6 (voir ExtraRoots), pour toutes les connexions HTTPS.
@@ -49,6 +49,8 @@ open class ToqueApp : Application() {
             log.write("tls", "racines supplémentaires non chargées : $e")
         }
         if (!isMainProcess()) return
+        // Nouvelle langue d'interface (italien, portugais…) : le catalogue Lidl déjà téléchargé reste le même.
+        app.toque.recipes.OnlineSync.keepCatalogueLanguage(this, prefs, log)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {

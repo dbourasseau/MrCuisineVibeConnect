@@ -789,12 +789,12 @@ step_flash_twrp() {
   local twrp project
   state_has done-backup || fail "Run 'backup' first: never flash without the backups."
   # The guide's TWRP carries a kernel built for project l706_dfbh_v_695: on another board (spm188a:
-  # SKMC 1100 A1, and SKMC 1200 D4 too) it starts without touch. Unlike the label, the backup knows.
+  # SKMC 1100 A1, and SKMC 1200 D4 and E5 too) it starts without touch. Unlike the label, the backup knows.
   if ! state_has twrp-own-kernel-sha256; then
     project=$(robot_project "$BACKUP/boot-original.img")
     case "$project" in
       (l706_dfbh_v_695) say "Robot kernel built for project l706_dfbh_v_695 (SKMC 1200): the guide's TWRP suits it." ;;
-      (spm188a) fail "This robot's kernel was built for project spm188a (SKMC 1100 A1, SKMC 1200 D4): the guide's TWRP would start without touch. Nothing was written. Run 'own-twrp', then 'flash-twrp' again." ;;
+      (spm188a) fail "This robot's kernel was built for project spm188a (SKMC 1100 A1, SKMC 1200 D4/E5): the guide's TWRP would start without touch. Nothing was written. Run 'own-twrp', then 'flash-twrp' again." ;;
       (*) fail "This robot's kernel was built for project '${project:-not found}', a board this guide does not know. Nothing was written. Check the label (a Smart is different hardware: stop). For another Monsieur Cuisine Connect, run 'own-twrp' (TWRP around the robot's own kernel), then 'flash-twrp' again, and report the model and the project in an issue." ;;
     esac
   fi
@@ -953,7 +953,8 @@ step_wifi() {
   [ "$check" = 0 ] || fail "Wi-Fi adb does not answer as root yet: unplug and replug the cable, then run 'wifi' again."
   state_set robot-ip "$robot_ip"
   state_set done-wifi "$(now)"
-  ok "ADB over Wi-Fi: $robot_ip:5555 (kept after restarts). Home network only."
+  ok "ADB over Wi-Fi: $robot_ip:5555, until the robot restarts (Toque turns it off at every start). Home network only."
+  human "After a restart of the robot, turn ADB over Wi-Fi on again from its screen before using adb: Toque > Settings > Advanced > ADB over Wi-Fi."
   human "The cable is no longer needed: screw the maintenance cover back on."
 }
 

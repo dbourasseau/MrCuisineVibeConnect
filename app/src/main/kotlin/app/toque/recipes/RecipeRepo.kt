@@ -27,7 +27,6 @@ import app.toque.core.recipes.SearchIndex
 import app.toque.core.recipes.SearchWords
 import app.toque.core.recipes.UserRecipes
 import app.toque.core.recipes.adjusted
-import app.toque.Prefs
 import app.toque.core.recipes.JsonRecipeSource
 import app.toque.core.recipes.RecipeStorageSchema
 import java.io.File

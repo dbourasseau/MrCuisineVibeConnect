@@ -13,16 +13,22 @@ import app.toque.core.i18n.tr
 import app.toque.Prefs
 import app.toque.core.machine.JobState
 import app.toque.core.machine.RootShell
+import app.toque.core.machine.ScaleWake
 import app.toque.core.ring.Rgb
 import app.toque.core.robot.RobotProfiles
 import app.toque.core.machine.Snapshot
+import app.toque.core.time.KitchenTimerList
 import kotlin.random.Random
 
 /**
  * Mise en veille, comme l'appli d'origine : après quelques minutes sans geste et sans programme
  * en cours, l'écran passe au noir avec l'heure, rétroéclairage au minimum. Le premier geste
  * (écran ou bouton rotatif) réveille sans rien déclencher ; le couvercle, la balance et les
- * évènements de la base réveillent aussi.
+ * évènements de la base réveillent aussi. La balance seulement quand le poids a changé et s'est posé (un choc ne
+ * suffit pas, voir [ScaleWake]), et si le réglage « Réveil par la balance » est laissé (#170).
+ *
+ * Les minuteurs de cuisine restent sous l'heure, une ligne chacun (ils sont trois au plus) : le nom et ce qui
+ * reste, celui qui finit le premier en haut. La fin d'un minuteur rallume, comme avant.
  *
  * Pendant qu'un programme tourne (un yaourt dure 8 h), l'écran n'a pas à rester allumé en plein. Au choix
  * (Réglages › Écran › Veille de l'écran), sans geste :
@@ -34,7 +40,7 @@ import kotlin.random.Random
 class Standby(private val a: MainActivity, private val root: FrameLayout) {
     private val main = Handler(Looper.getMainLooper())
     private var lastInputMs = SystemClock.uptimeMillis()
-    private var lastWeight = Int.MIN_VALUE
+    private val scale = ScaleWake()
     private var lastLid: Boolean? = null
     /** Le programme au dernier état reçu (sorte, nom, état) : son changement rallume. */
     private var lastJob: String? = null
@@ -43,10 +49,26 @@ class Standby(private val a: MainActivity, private val root: FrameLayout) {
     private var step: TextView? = null
     private var clock: TextView? = null
     private var hot: TextView? = null
+    /** Les minuteurs de cuisine sous l'heure : leurs lignes, et de quoi ne plus les suivre au réveil. */
+    private var timerList: LinearLayout? = null
+    private var timerRows: List<TimerRow> = emptyList()
+    private var unsubscribeTimers: (() -> Unit)? = null
     private var running = false
     private var wokeMs = 0L
     /** Cette veille est une extinction totale (base en veille, rétroéclairage à 0). */
     private var wasDeepSleep = false
+    /** Dernière sortie d'extinction totale : l'appui de molette qui l'a faite peut encore endormir Android. */
+    private var deepWokeMs = -DEEP_WAKE_GRACE_MS
+    /** Ce réveil laisse Android rallumer l'écran : Toque n'écrit le rétroéclairage qu'après lui (voir [systemSleeps]). */
+    private var relightAfterSystem = false
+    /** Ce réveil vient de la molette : le POWER du même appui peut encore endormir Android (voir [systemSleeps]). */
+    private var knobWake = false
+    /** Le rétroéclairage attend encore d'être remis par Toque : après Android, ou le temps de savoir s'il s'endort. */
+    private var relightPending = false
+    private val relight = Runnable {
+        relightPending = false
+        backlightOn()
+    }
     /** Les écritures du rétroéclairage, dans l'ordre : extinction et rallumage ne se croisent jamais. */
     private val backlightExec = java.util.concurrent.Executors.newSingleThreadExecutor()
 
@@ -89,7 +111,8 @@ class Standby(private val a: MainActivity, private val root: FrameLayout) {
         if (running) return
         running = true
         // Toque redémarré pendant une extinction totale (mise à jour, plantage) : écran et base se rallument.
-        if (a.prefs.deepSleepActive && !asleep) {
+        // Pas quand le rétroéclairage attend Android (voir [systemSleeps]) : il est remis après lui.
+        if (a.prefs.deepSleepActive && !asleep && !relightPending) {
             a.machine.setStandby(false)
             backlightOn()
         }
@@ -117,8 +140,40 @@ class Standby(private val a: MainActivity, private val root: FrameLayout) {
 
     /** Bouton rotatif : un tour envoie plusieurs crans, on ignore aussi ceux qui suivent le réveil. */
     fun onKnob(): Boolean {
-        if (onInput()) return true
+        knobWake = true
+        val woke = onInput()
+        knobWake = false
+        if (woke) return true
         return SystemClock.uptimeMillis() - wokeMs < 800
+    }
+
+    /**
+     * Android s'endort sous Toque. Sur le Connect, le noyau envoie la touche POWER quand la molette est pressée
+     * rétroéclairage à 0 (« key_irq_handler: power on ») : c'est ce qui rallume le robot d'origine. Pendant
+     * l'extinction totale, Android est resté allumé : ce POWER l'endort, l'écran s'allume un instant puis
+     * s'éteint, et il fallait un second appui. Vrai si ce sommeil vient de là (extinction totale en cours, ou
+     * quittée à l'instant par le même appui) : l'appui réveille, et l'appelant rallume Android.
+     *
+     * Android finit alors de s'endormir (rétroéclairage à 0) avant de se rallumer (rétroéclairage remis) : écrit
+     * tout de suite par Toque, l'écran s'allumait, s'éteignait un instant puis se rallumait. Toque laisse donc
+     * Android le rallumer, et n'écrit le sien qu'après coup, pour le cas où Android ne l'aurait pas fait. La
+     * touche de la molette arrive avant ce POWER et réveille Toque la première : son rétroéclairage attend donc
+     * un instant de savoir si Android s'endort ([RELIGHT_KNOB_WAIT_MS]), et passe après lui si c'est le cas.
+     */
+    fun systemSleeps(): Boolean {
+        val deep = asleep && wasDeepSleep
+        if (!deep && SystemClock.uptimeMillis() - deepWokeMs >= DEEP_WAKE_GRACE_MS) return false
+        relightAfterSystem = deep
+        onInput()
+        relightAfterSystem = false
+        if (relightPending) relightIn(RELIGHT_AFTER_SYSTEM_MS)
+        return true
+    }
+
+    private fun relightIn(delayMs: Long) {
+        relightPending = true
+        main.removeCallbacks(relight)
+        main.postDelayed(relight, delayMs)
     }
 
     /** Quelque chose se passe sur le robot : on réveille et on repousse la veille. */
@@ -129,9 +184,15 @@ class Standby(private val a: MainActivity, private val root: FrameLayout) {
     }
 
     fun onSnapshot(s: Snapshot) {
-        val weightMoved = lastWeight != Int.MIN_VALUE && Math.abs(s.weightG - lastWeight) >= 20
+        // Le poids est suivi même réglage coupé : le rallumer ne réveille pas sur un écart déjà ancien.
+        // Lame en marche, la base du Connect rend 0 g : ni un poids retiré, ni un poids remis à l'arrêt.
+        val settledMove = when {
+            !s.hasSample -> { scale.reset(); false }
+            s.motorOn || s.bladeMoving || s.turboActive -> { scale.pause(); false }
+            else -> scale.onWeight(s.weightG, SystemClock.uptimeMillis())
+        }
+        val weightMoved = settledMove && a.prefs.wakeOnScale
         val lidMoved = lastLid != null && lastLid != s.lidOpen
-        lastWeight = s.weightG
         lastLid = s.lidOpen
         // Un programme qui démarre, se met en pause, reprend ou finit : toujours un réveil.
         val job = if (s.jobActive) "${s.jobKind}|${s.jobLabel}|${s.jobState}" else ""
@@ -189,8 +250,14 @@ class Standby(private val a: MainActivity, private val root: FrameLayout) {
         root.addView(v, Ui.flp())
         view = v
         dimmed = false
-        // Extinction totale (#74) : seulement au repos, sur un Connect relié à sa vraie base.
-        wasDeepSleep = deepSleepAllowed() && !a.snapshot.busy
+        // Extinction totale (#74) : seulement au repos, sur un Connect relié à sa vraie base. Un minuteur de
+        // cuisine qui court la retient : écran éteint, on ne le verrait plus ; il reste donc sur l'écran noir.
+        wasDeepSleep = deepSleepAllowed() && !a.snapshot.busy && Timers.of(a).running.isEmpty()
+        // Un rétroéclairage encore à remettre l'est d'abord : les écritures restent dans l'ordre.
+        if (relightPending) {
+            main.removeCallbacks(relight)
+            relight.run()
+        }
         if (wasDeepSleep) {
             a.machine.setStandby(true)
             backlightOff()
@@ -207,6 +274,10 @@ class Standby(private val a: MainActivity, private val root: FrameLayout) {
         // La veille est noire dans les deux thèmes : l'avertissement garde sa teinte claire.
         val h = Ui.text(a, "", 22f, Ui.WARN_ON_DARK, Ui.MEDIUM)
         b.addView(h, Ui.lp(Ui.WRAP, Ui.WRAP, t = 6))
+        // Les minuteurs de cuisine : toutes les lignes à la largeur de la plus longue, les temps l'un sous l'autre.
+        val list = Ui.vertical(a)
+        val rows = List(KitchenTimerList.MAX) { i -> timerRow().also { list.addView(it.view, Ui.lp(t = if (i > 0) 6 else 0)) } }
+        b.addView(list, Ui.lp(Ui.WRAP, Ui.WRAP, t = 14))
         b.addView(Ui.text(a, tr("Touchez l'écran pour reprendre"), 17f, 0xFF3E434A.toInt()), Ui.lp(Ui.WRAP, Ui.WRAP, t = 18))
         v.addView(b, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER).apply {
             leftMargin = Ui.u(60)
@@ -216,6 +287,10 @@ class Standby(private val a: MainActivity, private val root: FrameLayout) {
         step = st
         clock = t
         hot = h
+        timerList = list
+        timerRows = rows
+        // Un minuteur avance à la seconde ; l'heure, elle, n'est relue qu'à la minute.
+        unsubscribeTimers = Timers.of(a).listen { refresh() }
         refresh()
         v.alpha = 0f
         v.animate().alpha(1f).setDuration(800).start()
@@ -237,10 +312,19 @@ class Standby(private val a: MainActivity, private val root: FrameLayout) {
         step = null
         clock = null
         hot = null
+        timerList = null
+        timerRows = emptyList()
+        unsubscribeTimers?.invoke()
+        unsubscribeTimers = null
         if (wasDeepSleep) {
             wasDeepSleep = false
+            deepWokeMs = SystemClock.uptimeMillis()
             a.machine.setStandby(false)
-            backlightOn()
+            when {
+                relightAfterSystem -> relightIn(RELIGHT_AFTER_SYSTEM_MS)
+                knobWake -> relightIn(RELIGHT_KNOB_WAIT_MS)
+                else -> backlightOn()
+            }
         }
         brightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
         KnobLight.stop()
@@ -287,6 +371,42 @@ class Standby(private val a: MainActivity, private val root: FrameLayout) {
             set(it, if (temp >= 50) tr("Bol chaud : %d °C", temp) else "")
             it.visibility = if (temp >= 50) View.VISIBLE else View.GONE
         }
+        refreshTimers()
+    }
+
+    /** Une ligne par minuteur de cuisine : d'abord ceux qui ont fini sans « OK », puis ceux qui courent. */
+    private fun refreshTimers() {
+        val list = timerList ?: return
+        val timers = Timers.of(a)
+        val now = timers.now()
+        val shown = (timers.ringing + timers.running).take(timerRows.size)
+        list.visibility = if (shown.isEmpty()) View.GONE else View.VISIBLE
+        for ((i, row) in timerRows.withIndex()) {
+            val t = shown.getOrNull(i)
+            row.view.visibility = if (t == null) View.GONE else View.VISIBLE
+            if (t == null) continue
+            set(row.name, t.label)
+            set(row.time, Ui.clock(t.remaining(now)))
+            // Fini et pas encore acquitté : 00:00, dans la teinte de l'avertissement.
+            val color = if (t.ended(now)) Ui.WARN_ON_DARK else TIMER_TEXT
+            if (row.time.currentTextColor != color) row.time.setTextColor(color)
+        }
+    }
+
+    /** Une ligne de minuteur de l'écran de veille : son nom, coupé s'il est long, et ce qui lui reste à droite. */
+    private class TimerRow(val view: LinearLayout, val name: TextView, val time: TextView)
+
+    private fun timerRow(): TimerRow {
+        val row = Ui.horizontal(a)
+        row.addView(Icon(a, Icon.Kind.TIMER, TIMER_TEXT), LinearLayout.LayoutParams(Ui.u(26), Ui.u(26)))
+        val name = Ui.ellipsize(Ui.text(a, "", 26f, TIMER_TEXT)).apply { maxWidth = Ui.u(460) }
+        row.addView(name, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply {
+            leftMargin = Ui.u(10)
+            rightMargin = Ui.u(24)
+        })
+        val time = Ui.text(a, "", 26f, TIMER_TEXT, Ui.MEDIUM)
+        row.addView(time)
+        return TimerRow(row, name, time)
     }
 
     private fun set(t: TextView, text: String) {
@@ -314,6 +434,20 @@ class Standby(private val a: MainActivity, private val root: FrameLayout) {
         private const val BACKLIGHT = "/sys/class/leds/lcd-backlight/brightness"
         /** Luminosité remise quand celle d'avant n'a pas pu être lue. */
         private const val DEFAULT_BACKLIGHT = 200
+        /** Après une sortie d'extinction totale, temps pendant lequel un sommeil d'Android vient du même appui. */
+        private const val DEEP_WAKE_GRACE_MS = 3_000L
+        /**
+         * Quand Android rallume l'écran lui-même, délai avant que Toque écrive le rétroéclairage à son tour. Mesuré
+         * sur un Connect : Android l'éteint environ 0,5 s après s'être endormi et le rallume environ 0,7 s après.
+         */
+        private const val RELIGHT_AFTER_SYSTEM_MS = 1_500L
+        /**
+         * Réveil par la molette : temps laissé au POWER du même appui pour endormir Android avant que Toque écrive
+         * le rétroéclairage. Mesuré sur un Connect : l'activité est mise en pause moins de 0,1 s après l'appui.
+         */
+        private const val RELIGHT_KNOB_WAIT_MS = 300L
+        /** Le gris des minuteurs de cuisine sur l'écran de veille, celui de l'étape au-dessus du décompte. */
+        private const val TIMER_TEXT = 0xFF8A9099.toInt()
 
         /** Au repos, minutes sans geste avant l'écran noir avec l'heure ; 0 : jamais. */
         val REST_AFTER = listOf(0, 2, 5, 10, 15, 30)

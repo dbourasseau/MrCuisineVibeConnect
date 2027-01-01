@@ -37,7 +37,8 @@ class ValueCard(c: Context, label: String, icon: Icon.Kind) : LinearLayout(c) {
         setPadding(Ui.u(20), Ui.u(18), Ui.u(20), Ui.u(16))
         val head = Ui.horizontal(c)
         head.addView(iconView, LayoutParams(Ui.u(24), Ui.u(24)).apply { rightMargin = Ui.u(8) })
-        head.addView(Ui.text(c, label.uppercase(), 15f, Ui.TEXT2, Ui.MEDIUM).apply { letterSpacing = 0.08f })
+        // « GESCHWINDIGKEIT » passait à la ligne (#59) : le texte rapetisse plutôt.
+        head.addView(Ui.fitText(c, 15f, 10f, Ui.TEXT2, Ui.MEDIUM).apply { letterSpacing = 0.08f; text = label.uppercase() }, LayoutParams(0, Ui.WRAP, 1f))
         addView(head)
         val row = Ui.horizontal(c, Gravity.BOTTOM)
         row.addView(valueView)

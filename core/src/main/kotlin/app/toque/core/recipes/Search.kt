@@ -172,6 +172,10 @@ data class RecipeFilter(
     val favoritesOnly: Boolean = false,
     val source: RecipeSource? = null,
     val maxMinutes: Int = 0,
+    /** Plusieurs origines à la fois (fenêtre « Source » du robot) ; vide : pas de condition. Une seule : [source]. */
+    val sources: Set<RecipeSource> = emptySet(),
+    val author: String = "",
+    val vegetarianOnly: Boolean = false,
 )
 
 /**
@@ -185,16 +189,28 @@ class IndexedRecipe(val entry: SearchIndex.Entry, val head: String, val body: St
 object SearchWords {
     /**
      * Change quand le découpage des mots change : les mots enregistrés sont alors recalculés.
-     * 2 : lettres de tout alphabet, mots vides allemands, anglais, espagnols, polonais et ukrainiens.
+     * 3 : ajoute l'auteur dans les fiches et dans l'index de recherche.
      */
-    const val VERSION = 2
+    const val VERSION = 3
+
+    private val VEGETARIAN = listOf("vegetar", "végétar", "wegetar", "вегетар", "vegan", "végan", "wegań", "wegan", "веган")
+    private val NOT = Regex("(?:^|\\W)(?:non|not|no|nicht|pas|nie|не)\\W")
+
+    /** Une catégorie ou une étiquette qui dit « végétarien » ou « végane », dans les langues de Toque (« nicht vegetarisch » : non). */
+    fun saysVegetarian(label: String): Boolean {
+        val l = label.lowercase()
+        return VEGETARIAN.any { it in l } && !NOT.containsMatchIn(l)
+    }
+
+    /** L'auteur que porte chaque recette officielle de Monsieur Cuisine. */
+    fun isOfficial(author: String): Boolean = author.trim().equals("Monsieur Cuisine Official", ignoreCase = true)
 
     fun entry(r: Recipe): SearchIndex.Entry =
         SearchIndex.Entry(r.id, r.title, r.category, r.tags, r.favorite, r.source, r.totalMinutes, r.image,
-            r.machineSteps, TextNorm.normalize(r.title), r.rating, r.ratingCount, r.language)
+            r.machineSteps, TextNorm.normalize(r.title), r.rating, r.ratingCount, r.language, r.author)
 
     fun of(r: Recipe): IndexedRecipe {
-        // terme -> poids le plus fort (titre > catégorie/étiquettes > ingrédients > étapes)
+        // terme -> poids le plus fort (titre > catégorie/étiquettes/auteur > ingrédients > étapes)
         val w = LinkedHashMap<String, Int>()
         fun add(text: String, weight: Int) {
             for (t in TextNorm.tokens(text)) {
@@ -204,6 +220,8 @@ object SearchWords {
         }
         add(r.title, SearchIndex.W_TITLE)
         add(r.category, SearchIndex.W_TAG)
+        // Pas l'auteur des recettes officielles, le même partout : « cuisine » les trouverait toutes.
+        if (!isOfficial(r.author)) add(r.author, SearchIndex.W_TAG)
         for (t in r.tags) add(t, SearchIndex.W_TAG)
         for (g in r.ingredients) for (i in g.items) add(i.name, SearchIndex.W_INGREDIENT)
         for (s in r.steps) add(s.text, SearchIndex.W_STEP)
@@ -276,9 +294,19 @@ class SearchIndex private constructor(parts: Parts) {
         val ratingCount: Int = 0,
         /** Recette dans une autre langue que celle de l'interface (« de-DE ») ; vide sinon. */
         val language: String = "",
+        /** Auteur ou collection (vide si absent de la recette). */
+        val author: String = "",
     ) {
         /** Modifiable sur place : une étoile touchée ne reconstruit pas l'index. */
         @Volatile var favorite: Boolean = favorite
+
+        /** Catégorie ou étiquette végétarienne ou végane ; lu une fois, la liste le redemande à chaque affichage. */
+        val isVegetarian: Boolean
+            get() {
+                if (vegetarian == 0) vegetarian = if (SearchWords.saysVegetarian(category) || tags.any(SearchWords::saysVegetarian)) 1 else -1
+                return vegetarian > 0
+            }
+        private var vegetarian = 0
     }
 
     data class Hit(val entry: Entry, val score: Double, val matched: Int)
@@ -323,6 +351,8 @@ class SearchIndex private constructor(parts: Parts) {
         const val W_TAG = 5
         const val W_INGREDIENT = 4
         const val W_STEP = 1
+        /** Auteurs proposés au plus : au-delà, la recherche les trouve par leur nom. */
+        const val MAX_AUTHORS = 40
         /** Poids possibles, du plus fort au plus faible (moins de 16 : ils tiennent dans 4 bits). */
         val WEIGHTS = intArrayOf(W_TITLE, W_TAG, W_INGREDIENT, W_STEP)
 
@@ -414,6 +444,22 @@ class SearchIndex private constructor(parts: Parts) {
         entries.map { it.category }.filter { it.isNotBlank() }.distinct().sortedBy { TextNorm.normalize(it) }
     }
 
+    /**
+     * Les auteurs d'au moins [min] recettes de [category] (vide : tout le catalogue), du plus fourni au moins
+     * fourni, avec leur nombre de recettes. L'auteur des recettes officielles n'en est pas un : c'est une origine.
+     */
+    fun authors(category: String = "", min: Int = 2, max: Int = MAX_AUTHORS): List<Pair<String, Int>> {
+        val counts = HashMap<String, Int>()
+        for (e in entries) {
+            if (category.isNotEmpty() && e.category != category) continue
+            val a = e.author.trim()
+            if (a.isNotEmpty() && !SearchWords.isOfficial(a)) counts[a] = (counts[a] ?: 0) + 1
+        }
+        return counts.entries.filter { it.value >= min }
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .take(max).map { it.key to it.value }
+    }
+
     private fun prefixMatches(token: String): List<String> {
         var lo = java.util.Arrays.binarySearch(vocabulary, token)
         if (lo < 0) lo = -lo - 1
@@ -457,6 +503,9 @@ class SearchIndex private constructor(parts: Parts) {
         if (f.category.isNotEmpty() && e.category != f.category) return false
         if (f.favoritesOnly && !e.favorite) return false
         if (f.source != null && e.source != f.source) return false
+        if (f.sources.isNotEmpty() && e.source !in f.sources) return false
+        if (f.author.isNotEmpty() && !e.author.equals(f.author, ignoreCase = true)) return false
+        if (f.vegetarianOnly && !e.isVegetarian) return false
         if (f.maxMinutes > 0 && (e.totalMinutes <= 0 || e.totalMinutes > f.maxMinutes)) return false
         return true
     }

@@ -770,14 +770,20 @@ data class RecipeSummary(
     val hasImage: Boolean = false,
     val machineSteps: Int = 0,
     val rating: Double = 0.0,
+    val author: String = "",
+    val vegetarian: Boolean = false,
 ) {
     fun toMap(): Map<String, Any?> = linkedMapOf("id" to id, "title" to title, "category" to category,
         "totalMinutes" to totalMinutes, "favorite" to favorite, "user" to user, "hasImage" to hasImage,
-        "machineSteps" to machineSteps, "rating" to rating)
+        "machineSteps" to machineSteps, "rating" to rating).apply {
+        if (author.isNotEmpty()) put("author", author)
+        if (vegetarian) put("vegetarian", true)
+    }
 
     companion object {
         fun fromMap(m: Map<String, Any?>) = RecipeSummary(W.s(m, "id"), W.s(m, "title"), W.s(m, "category"),
-            W.i(m, "totalMinutes"), W.b(m, "favorite"), W.b(m, "user"), W.b(m, "hasImage"), W.i(m, "machineSteps"), W.d(m, "rating"))
+            W.i(m, "totalMinutes"), W.b(m, "favorite"), W.b(m, "user"), W.b(m, "hasImage"), W.i(m, "machineSteps"),
+            W.d(m, "rating"), W.s(m, "author"), W.b(m, "vegetarian"))
     }
 }
 
@@ -868,7 +874,7 @@ data class RecipeDetail(
      */
     val language: String = "",
     /**
-     * D'où vient la recette : [SOURCE_IMPORTED] (Lidl), [SOURCE_USER], [SOURCE_COMMUNITY] ou [SOURCE_MEALIE]
+     * D'où vient la recette : [SOURCE_IMPORTED] (Lidl), [SOURCE_LIDL_COMMUNITY], [SOURCE_USER], [SOURCE_COMMUNITY] ou [SOURCE_MEALIE]
      * (le nom de [app.toque.core.recipes.RecipeSource] en minuscules). Vide chez un robot plus ancien : le
      * téléphone s'en tient alors à [user]. Une valeur inconnue (robot plus récent) se lit comme une recette Lidl.
      */
@@ -879,6 +885,8 @@ data class RecipeDetail(
      * y en a un, l'auteur de ce réglage ([StepWire.own]). Écrit seulement s'il est vrai : faux chez un robot plus ancien.
      */
     val ownSettings: Boolean = false,
+    /** Notes de l'utilisateur sur sa recette perso (texte simple) ; vide, et non écrit, sinon et chez un robot plus ancien. */
+    val notes: String = "",
 ) {
     /** Recette d'un serveur Mealie, en lecture seule sur le robot (« Depuis Mealie »). */
     val mealie: Boolean get() = source == SOURCE_MEALIE
@@ -894,12 +902,14 @@ data class RecipeDetail(
         "totalGrams" to totalGrams, "bowlTooFull" to bowlTooFull, "language" to language).apply {
         if (source.isNotEmpty()) put("source", source)
         if (ownSettings) put("ownSettings", true)
+        if (notes.isNotEmpty()) put("notes", notes)
     }
 
     companion object {
         const val SOURCE_IMPORTED = "imported"
         const val SOURCE_USER = "user"
         const val SOURCE_COMMUNITY = "community"
+        const val SOURCE_LIDL_COMMUNITY = "lidl_community"
         const val SOURCE_MEALIE = "mealie"
 
         fun fromMap(m: Map<String, Any?>) = RecipeDetail(W.s(m, "id"), W.s(m, "title"), W.s(m, "category"),
@@ -908,7 +918,7 @@ data class RecipeDetail(
             W.d(m, "rating"), W.i(m, "ratingCount"), W.b(m, "hasImage"),
             W.objs(m, "ingredients").map { IngredientGroupWire.fromMap(it) }, W.objs(m, "steps").map { StepWire.fromMap(it) },
             W.i(m, "baseServings"), W.i(m, "minServings"), W.i(m, "maxServings"), W.i(m, "totalGrams"), W.b(m, "bowlTooFull"),
-            W.s(m, "language"), W.s(m, "source"), m["ownSettings"] == true)
+            W.s(m, "language"), W.s(m, "source"), m["ownSettings"] == true, W.s(m, "notes"))
     }
 }
 

@@ -12,6 +12,7 @@ import app.toque.core.machine.MachineEvent
 import app.toque.core.machine.PauseReason
 import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Snapshot
+import app.toque.core.protocol.Direction
 import app.toque.core.protocol.Mcc
 import app.toque.core.robot.Feature
 import app.toque.core.robot.RobotProfile
@@ -21,6 +22,7 @@ import app.toque.core.recipes.Portions
 import app.toque.core.recipes.Recipe
 import app.toque.core.recipes.RecipeRules
 import app.toque.core.recipes.StepMachine
+import app.toque.core.recipes.StepProgram
 import app.toque.core.recipes.UserRecipes
 import java.io.IOException
 import java.net.InetAddress
@@ -534,7 +536,8 @@ class CompanionHub(
                 val a = sessionActivity
                 jobActivity = a
                 jobStep = sess.running.firstOrNull() ?: sess.current
-                val summary = sess.steps.getOrNull(jobStep)?.step?.machine?.summary ?: jobSummary(s)
+                val m = sess.steps.getOrNull(jobStep)?.step?.machine
+                val summary = if (m == null || replaces(s, m)) jobSummary(s) else m.summary
                 journal.add(wall, "step_started", tr("Étape %d lancée : %s", jobStep + 1, summary),
                     activityId = a?.id ?: 0, stepIndex = jobStep)
             } else {
@@ -643,6 +646,17 @@ class CompanionHub(
         else -> runCatching { PauseReason.valueOf(s.pauseReason).label }.getOrElse { s.pauseReason }
     }
 
+    /** Cuisson manuelle lancée à la place du réglage [m] de l'étape (« Ajuster à la main ») : ses propres réglages comptent. */
+    private fun replaces(s: Snapshot, m: StepMachine): Boolean {
+        if (s.kind != JobKind.MANUAL || s.phaseCount != 1) return false
+        val phase = m.takeIf { it.program == StepProgram.MANUAL }?.toJob("")?.phases?.singleOrNull() ?: return true
+        val set = phase.setting
+        return s.totalMs != phase.durationMs || s.jobSpeed != set.speed ||
+            // En °C : 37 et 40 °C du Smart ont le même niveau.
+            s.jobTempC != (if (set.heated) set.temperatureC else 0) ||
+            s.jobReverse != (set.direction == Direction.COUNTER_CLOCKWISE)
+    }
+
     private fun jobSummary(s: Snapshot): String = buildString {
         append(SafetyPolicy.formatDuration(s.totalMs))
         if (s.kind == JobKind.MANUAL && s.phaseCount == 1) {
@@ -671,7 +685,7 @@ class CompanionHub(
     /** Température et poids inchangés depuis [a]. */
     private fun sameTelemetry(a: Snapshot?, b: Snapshot): Boolean = a != null &&
         a.actualTempC == b.actualTempC && a.targetTempC == b.targetTempC && a.weightG == b.weightG &&
-        a.scaleStable == b.scaleStable && a.speedLevel == b.speedLevel
+        a.weightValid == b.weightValid && a.scaleStable == b.scaleStable && a.speedLevel == b.speedLevel
 
     /** Nouvelle révision ; [structural] faux : télémesure seule (température, poids), sans réveiller une attente « quiet ». */
     private fun bumpLocked(structural: Boolean = true) {
@@ -892,6 +906,32 @@ class CompanionHub(
             decideSave(id, stored, inEditor, req.version) { RecipeEdits.apply(stored!!, stored, req).from(phone.name) }
         }
         return saved(w)
+    }
+
+    /**
+     * Photo d'une recette perso envoyée par le téléphone. Seules les recettes perso en ont une (404 : inconnue,
+     * 409 « not_user » : une autre), pas pendant qu'elle cuit ; l'hôte contrôle l'image, la réduit et l'enregistre.
+     * Ni journal ni nouvelle révision : rien de l'état de la machine ne change.
+     */
+    internal fun savePhoto(id: String, bytes: ByteArray, contentType: String): EditError? {
+        if (!host.writesPhotos) return EditError(409, "unsupported", tr("Le robot n'enregistre pas les photos du téléphone"))
+        ownRecipeError(id)?.let { return it }
+        return host.writePhoto(id, bytes, contentType)
+    }
+
+    /** Notes d'une recette perso envoyées par le téléphone ([RecipeNotes] les a déjà nettoyées et bornées). */
+    internal fun saveNotes(id: String, notes: String): EditError? {
+        if (!host.writesNotes) return EditError(409, "unsupported", tr("Le robot n'enregistre pas les notes du téléphone"))
+        ownRecipeError(id)?.let { return it }
+        return host.writeNotes(id, notes)
+    }
+
+    /** Ce qui empêche d'écrire sur la recette [id] depuis le téléphone, ou null : inconnue, pas perso, en cours de cuisson. */
+    private fun ownRecipeError(id: String): EditError? = when {
+        !UserRecipes.isUser(id) -> if (host.storedRecipe(id) == null) notFound() else notMine()
+        host.storedRecipe(id) == null -> notFound()
+        synchronized(lock) { session?.recipeId == id } -> cooking()
+        else -> null
     }
 
     private fun decideSave(id: String, stored: Recipe?, inEditor: Boolean, version: String?, build: () -> RecipeWrite): RecipeWrite = when {
@@ -1282,8 +1322,7 @@ class CompanionHub(
             c.waitingFor.key, startedAt, c.steps.mapIndexed { i, st -> Wires.step(i, st.step, st.weighedG, st.hotBlendOnRobot) })
 
     /** `machine.weightValid` : une vraie pesée (base prête et éveillée, balance normale, moteur et Turbo arrêtés). */
-    private fun weightValid(s: Snapshot): Boolean = s.hasSample && s.link == LinkState.READY && s.scaleState == "normal" &&
-        !s.motorOn && !s.turboActive && !s.standby && RobotProfiles.active.capabilities.scale
+    private fun weightValid(s: Snapshot): Boolean = s.weightValid && RobotProfiles.active.capabilities.scale
 
     /** `machine.heating` : Toque fait chauffer la base (le programme en cours a une température). */
     private fun heating(s: Snapshot): Boolean = s.jobActive && s.state == JobState.RUNNING && s.jobTempC > 0 && !s.hasFault

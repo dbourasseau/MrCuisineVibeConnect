@@ -1,7 +1,10 @@
 package app.toque.core
 
+import app.toque.core.machine.ConnectPrograms
+import app.toque.core.machine.Limits
 import app.toque.core.machine.Programs
 import app.toque.core.machine.SafetyPolicy
+import app.toque.core.protocol.ConnectCodec
 import app.toque.core.protocol.Direction
 import app.toque.core.protocol.Operation
 import app.toque.core.protocol.Smart
@@ -64,6 +67,24 @@ class RobotTest {
         assertFalse(s.capabilities.has(Feature.HEAT_NO_STIR))
         assertTrue(s.newCodec() is SmartCodec)
         assertTrue(c.tested && !s.tested)
+    }
+
+    @Test fun onlyCompatibleOfficialSmartSupplementsAreOptionalOnConnect() {
+        val c = RobotProfiles.MC_CONNECT
+        val s = RobotProfiles.MC_SMART
+        val plain = recipe(StepMachine(seconds = 30, speed = 5), StepMachine(StepProgram.STEAM, 600),
+            devices = listOf("MC3.0")).copy(id = "web-2", smartSupplement = true)
+        assertFalse(RecipeCompat.supports(plain, c))
+        assertTrue(RecipeCompat.supports(plain, c, true))
+        assertTrue(RecipeCompat.supports(plain, s))
+        assertFalse(RecipeCompat.supports(plain.copy(id = "perso-test"), c, true))
+        assertFalse(RecipeCompat.supports(plain.copy(devices = listOf("MC1.0")), c, true))
+        assertFalse(RecipeCompat.supports(plain.copy(devices = emptyList()), c))
+        for (m in listOf(StepMachine(seconds = 30, speed = 1, tempC = 40), StepMachine(StepProgram.MIXER, 60),
+                StepMachine(StepProgram.SOUS_VIDE, 3600, tempC = 60), StepMachine(seconds = 30, speed = 11),
+                StepMachine(seconds = 30, speed = 9, tempC = 100))) {
+            assertFalse(RecipeCompat.supports(plain.copy(steps = plain.steps + Step("Fin", m)), c, true))
+        }
     }
 
     @Test fun eachRobotSeesOnlyTheRecipesItCanMake() {
@@ -146,5 +167,70 @@ class RobotTest {
         assertTrue(many.all { RecipeCompat.supports(it, c) })
         val ms = (System.nanoTime() - t0) / 1_000_000
         assertTrue("$ms ms", ms < 200)
+    }
+
+    @Test fun smartProgramsAdaptWithinConnectSafetyLimits() {
+        RobotProfiles.active = RobotProfiles.MC_CONNECT
+        val specs = listOf(
+            Programs.smartProgram(SmartProgram.MIXER, 30_000L, "Mixer"),
+            Programs.smartProgram(SmartProgram.SMOOTHIE, 60_000L, "Smoothie"),
+            Programs.smartProgram(SmartProgram.EGGS, 8 * 60_000L, "Eggs"),
+            Programs.smartProgram(SmartProgram.SOUS_VIDE, Limits.MAX_MS_DEFAULT, "Sous-vide", celsius = 60),
+            Programs.smartMijoter(Limits.MAX_MS_DEFAULT, "Slow cook", celsius = 90),
+            Programs.smartFermenter(Limits.MAX_MS_DEFAULT, "Ferment", celsius = 37),
+            Programs.smartProgram(SmartProgram.RICE, 30 * 60_000L, "Rice"),
+            Programs.smartProgram(SmartProgram.KETTLE, 10 * 60_000L, "Kettle"),
+        )
+        for (raw in specs) {
+            val adapted = ConnectPrograms.forConnect(raw)
+            val violations = SafetyPolicy.checkJob(adapted, null)
+            assertTrue("${raw.label}: $violations", violations.isEmpty())
+            for (ph in adapted.phases) {
+                val st = ph.setting
+                ConnectCodec.encodeTx(st.operation, st.speed, st.temperatureLevel, st.direction, false, 60)
+            }
+        }
+    }
+
+    @Test fun r818ProfileAndDetectionDistinguishA1FromC1AndRefuseAmbiguous() {
+        val c1 = RobotProfiles.MC_SMART_R818
+        assertEquals("/dev/ttyS2" to 9600, c1.serialDevice to c1.baud)
+        assertEquals(200L, c1.framePeriodMs)
+        assertEquals(4_000L, c1.staleIdleMs)
+        assertEquals(1_500L, RobotProfiles.MC_SMART.staleIdleMs)
+        assertEquals("MC3.0", c1.lidlDevice)
+        assertTrue(c1.isSmart)
+        assertTrue(RobotProfiles.MC_SMART.isSmart)
+        assertFalse(RobotProfiles.MC_CONNECT.isSmart)
+        assertTrue((c1.newCodec() as SmartCodec).sendConstantTemperature)
+        assertFalse((RobotProfiles.MC_SMART.newCodec() as SmartCodec).sendConstantTemperature)
+
+        // C1 confirmé : appli mc30 + carte Allwinner R818 (peony / sun50i / SW0801K) + /dev/ttyS2.
+        assertSame(c1, RobotDetector.detect(DeviceFacts(
+            setOf("com.tecpal.device.mc30"), 29, setOf("/dev/ttyS2"),
+            boardPlatform = "peony", hardware = "sun50iw10p1", productModel = "QUAD-CORE R818 SW0801K",
+        )).profile)
+        // C1 sans appli d'origine : Android 10 + carte R818 + /dev/ttyS2.
+        assertSame(c1, RobotDetector.detect(DeviceFacts(
+            emptySet(), 29, setOf("/dev/ttyS2"), boardPlatform = "peony",
+        )).profile)
+        // A1 confirmé : appli mc30 + Android 8.1 + /dev/ttyMT1.
+        assertSame(RobotProfiles.MC_SMART, RobotDetector.detect(DeviceFacts(
+            setOf("com.tecpal.device.mc30"), 27, setOf("/dev/ttyMT1"), boardPlatform = "mt8167",
+        )).profile)
+
+        // Indices contradictoires ou ambigus : jamais de choix automatique.
+        assertNull("R818 sans /dev/ttyS2", RobotDetector.detect(DeviceFacts(
+            setOf("com.tecpal.device.mc30"), 29, setOf("/dev/ttyMT1"), boardPlatform = "peony",
+        )).profile)
+        assertNull("deux ports sans indice carte", RobotDetector.detect(DeviceFacts(
+            setOf("com.tecpal.device.mc30"), 29, setOf("/dev/ttyMT1", "/dev/ttyS2"),
+        )).profile)
+        assertNull("Android 10 sans port ni indice R818", RobotDetector.detect(DeviceFacts(
+            setOf("com.tecpal.device.mc30"), 29, emptySet(),
+        )).profile)
+        assertNull("Connect sur carte R818", RobotDetector.detect(DeviceFacts(
+            setOf("de.silpion.mc2"), 29, setOf("/dev/ttyS2"), boardPlatform = "peony",
+        )).profile)
     }
 }

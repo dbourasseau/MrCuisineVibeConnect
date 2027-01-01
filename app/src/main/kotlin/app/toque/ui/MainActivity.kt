@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -31,6 +32,7 @@ import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
 import app.toque.core.machine.Accessory
 import app.toque.core.machine.EventType
+import app.toque.core.machine.JobState
 import app.toque.core.machine.Limits
 import app.toque.core.machine.JobSpec
 import app.toque.core.machine.Programs
@@ -109,9 +111,12 @@ class MainActivity : Activity() {
     }
     /** Appui de molette pris par une fenêtre (fermée à l'appui) : son relâchement ne va pas à l'écran dessous (#150). */
     private var swallowKnobPress = false
+    /** Touches d'appui de molette enfoncées pour rallumer l'écran : chacune ignorée jusqu'à son relâchement, répétitions comprises. */
+    private val wakeKnobKeys = HashSet<Int>()
     private lateinit var timerAlarm: TimerAlarm
     private var unsubscribeTimers: (() -> Unit)? = null
     private var activityStopped = false
+    private var activityResumed = false
     /** La fenêtre ouverte laisse la barre machine (et son bouton Stop) hors du voile. */
     private var overlaySparesBar = false
 
@@ -239,19 +244,37 @@ class MainActivity : Activity() {
         showOverlay(card, 680, dismissOnScrim = false)
     }
 
-    /** Ce que la tablette laisse voir (applis d'origine installées, Android, ports), sans parler à la base. */
+    /** Ce que la tablette laisse voir (applis d'origine installées, Android, carte, ports), sans parler à la base. */
     private fun deviceFacts(): DeviceFacts {
         val pm = packageManager
-        val installed = RobotProfiles.ALL.map { it.vendorPackage }.filter { pkg ->
+        @Suppress("DEPRECATION")
+        val flags = if (android.os.Build.VERSION.SDK_INT >= 24)
+            android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS
+        else
+            android.content.pm.PackageManager.GET_DISABLED_COMPONENTS
+        val installed = RobotProfiles.ALL.map { it.vendorPackage }.distinct().filter { pkg ->
             try {
-                pm.getPackageInfo(pkg, 0)
+                pm.getPackageInfo(pkg, flags)
                 true
             } catch (_: Exception) {
                 false
             }
         }.toSet()
-        val ports = RobotProfiles.ALL.map { it.serialDevice }.filter { java.io.File(it).exists() }.toSet()
-        return DeviceFacts(installed, android.os.Build.VERSION.SDK_INT, ports)
+        val ports = RobotProfiles.ALL.map { it.serialDevice }.distinct().filter { java.io.File(it).exists() }.toSet()
+        val platform = try {
+            val c = Class.forName("android.os.SystemProperties")
+            (c.getMethod("get", String::class.java).invoke(null, "ro.board.platform") as? String).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        return DeviceFacts(
+            installedPackages = installed,
+            sdkInt = android.os.Build.VERSION.SDK_INT,
+            serialDevices = ports,
+            boardPlatform = platform,
+            hardware = android.os.Build.HARDWARE.orEmpty(),
+            productModel = android.os.Build.MODEL.orEmpty(),
+        )
     }
 
     /**
@@ -390,6 +413,7 @@ class MainActivity : Activity() {
         unsubscribe = app.machine.onSnapshot { s ->
             topBar.update(s)
             machineBar.update(s)
+            if (!jobRuns(s)) closeJobQuestion()
             stack.lastOrNull()?.onSnapshot(s)
             standby.onSnapshot(s)
             splash.onSnapshot(s, app.machine.heard)
@@ -507,6 +531,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         immersive()
         prefs.returnBubble = false
         ReturnBubble.stop(this)
@@ -515,10 +540,30 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         main.removeCallbacks(knobLongPressRunnable)
+        activityResumed = false
+        current?.onAppPause()
         super.onPause()
+        // Extinction totale (#74) : l'appui de molette qui en sort endort Android (touche POWER du noyau).
+        val power = getSystemService(POWER_SERVICE) as PowerManager
+        val wasAsleep = standby.asleep
+        if (!power.isInteractive && standby.systemSleeps()) wakeSystem(power, wasAsleep)
+    }
+
+    /**
+     * Rallume Android, endormi par l'appui de molette qui sortait de l'extinction totale (voir
+     * [Standby.systemSleeps]) : un verrou d'éveil qui allume l'écran, rendu de lui-même peu après. Le journal
+     * dit si la touche de la molette avait déjà réveillé Toque (le noyau a alors envoyé les deux touches).
+     */
+    @Suppress("DEPRECATION")
+    private fun wakeSystem(power: PowerManager, wasAsleep: Boolean) {
+        power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "toque:reveil")
+            .acquire(2_000L)
+        app.log.write("écran", "extinction totale : l'appui de molette a endormi Android, écran rallumé" +
+            if (wasAsleep) "" else " (Toque déjà réveillé par sa touche)")
     }
 
     override fun onStop() {
+        closeJobQuestion() // hors de l'écran, la fin de son programme passerait inaperçue
         main.removeCallbacks(knobLongPressRunnable)
         unsubscribeTimers?.invoke()
         unsubscribeTimers = null
@@ -577,6 +622,9 @@ class MainActivity : Activity() {
     /** [s] est encore dans la pile (affiché ou recouvert par un autre écran). */
     fun isOnStack(s: Screen): Boolean = s in stack
 
+    /** [s] est ce que la personne a sous les yeux : ni autre écran, ni fenêtre, ni alarme du minuteur, ni autre appli dessus. */
+    fun isUncovered(s: Screen): Boolean = current === s && activityResumed && !overlayShown && !timerAlarm.shown
+
     fun push(s: Screen) {
         hideKeyboard()
         stack.lastOrNull()?.onHide()
@@ -611,6 +659,7 @@ class MainActivity : Activity() {
     }
 
     private fun show(s: Screen) {
+        closeOrphanHotQuestion()
         lastKnobPressTime = 0L
         main.removeCallbacks(knobLongPressRunnable)
         content.removeAllViews()
@@ -654,7 +703,16 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && standby.onKnob()) return true
+        if (event.action == KeyEvent.ACTION_DOWN && standby.onKnob()) {
+            if (knobKind(event.keyCode) == PRESS) wakeKnobKeys += event.keyCode
+            return true
+        }
+        // Programmes et Recettes agissent au relâchement : celui de l'appui qui réveille ne lance rien non plus.
+        if (event.keyCode in wakeKnobKeys) {
+            val again = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+            if (again || event.action == KeyEvent.ACTION_UP) wakeKnobKeys -= event.keyCode
+            if (!again) return true
+        }
         // Écran de démarrage : ni la molette ni Retour n'agissent sur les écrans qu'il couvre.
         if (splash.shown) return true
         // Retour reste Retour (tablettes et émulateur) : jamais un cran du bouton, même appris par erreur.
@@ -754,8 +812,11 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ évènements machine
 
     private fun onMachineEvent(e: MachineEvent) {
+        if (e.type == EventType.JOB_FINISHED || e.type == EventType.JOB_ABORTED) closeJobQuestion()
         val ownSound = current?.ownsFinishSound(e) == true
         current?.onEvent(e)
+        // La recette guidée recouverte par un autre écran doit savoir que son programme est fini.
+        for (s in stack) if (s is CookScreen && s !== current) s.onCoveredEvent(e)
         if (e.type != EventType.LINK_CHANGED && e.type != EventType.PHASE_CHANGED) standby.poke()
         when (e.type) {
             EventType.JOB_FINISHED -> if (!ownSound) chime(2)
@@ -896,9 +957,27 @@ class MainActivity : Activity() {
         spareMachineBar()
     }
 
+    /** Question « Contenu chaud » posée pour le programme en cours (vitesse, reprise) : elle ne vaut que pour lui. */
+    private var jobQuestion: View? = null
+
+    /** Demande de confirmer un mixage chaud du programme en cours ; la question part avec lui. */
+    fun confirmForJob(title: String, message: String, yes: String, onYes: () -> Unit) {
+        if (!jobRuns(snapshot)) return
+        confirm(title, message, yes, icon = Icon.Kind.THERMO, onYes = onYes)
+        jobQuestion = overlay.getChildAt(0)
+    }
+
+    private fun jobRuns(s: Snapshot): Boolean = s.jobActive && s.state != JobState.FINISHED && s.state != JobState.ABORTED
+
+    private fun closeJobQuestion() {
+        val card = jobQuestion ?: return
+        jobQuestion = null
+        if (card.parent === overlay) closeOverlay()
+    }
+
     /** Dialogue de confirmation. */
     fun confirm(title: String, message: String, yes: String, no: String = tr("Annuler"),
-                danger: Boolean = false, icon: Icon.Kind = Icon.Kind.WARNING, spareMachineBar: Boolean = false, onYes: () -> Unit) {
+                danger: Boolean = false, icon: Icon.Kind = Icon.Kind.WARNING, spareMachineBar: Boolean = false, onYes: () -> Unit): View {
         val card = Ui.card(this, 28f, Ui.SURFACE2)
         card.setPadding(Ui.u(32), Ui.u(28), Ui.u(32), Ui.u(26))
         val head = Ui.horizontal(this)
@@ -915,6 +994,17 @@ class MainActivity : Activity() {
         })
         card.addView(row)
         showOverlay(card, 680, spareMachineBar = spareMachineBar)
+        return card
+    }
+
+    /** Question « Contenu chaud » ouverte et l'écran qui a demandé le programme : elle se ferme quand il est quitté. */
+    private var hotQuestion: Pair<Screen, View>? = null
+
+    private fun closeOrphanHotQuestion() {
+        val (asker, card) = hotQuestion ?: return
+        if (isOnStack(asker)) return
+        hotQuestion = null
+        if (card.parent === overlay) closeOverlay()
     }
 
     /**
@@ -924,10 +1014,13 @@ class MainActivity : Activity() {
     fun startJob(requested: JobSpec, onHotConfirmed: () -> Unit = {}, onHotAsked: () -> Unit = {}, done: (Verdict) -> Unit = {}) {
         // Vapeur (écran Programmes, étapes de recette) : préchauffage d'abord, si le réglage le demande.
         val spec = if (prefs.steamPreheat) Programs.withSteamPreheat(requested) else requested
+        val asker = current
         machine.start(spec) { v ->
             if (!v.ok && v.has(SafetyPolicy.HOT_BLEND) && v.violations.size == 1) {
+                // Écran quitté avant la réponse (recette arrêtée depuis un téléphone) : plus rien à confirmer.
+                if (asker == null || !isOnStack(asker)) return@start
                 onHotAsked()
-                confirm(
+                val card = confirm(
                     tr("Contenu chaud"),
                     // Smart : la base ne mesure la température qu'après une chauffe ; Toque la croit chaude.
                     (if (RobotProfiles.active.capabilities.measuresTemperature)
@@ -941,6 +1034,7 @@ class MainActivity : Activity() {
                     onHotConfirmed()
                     machine.start(spec.copy(hotBlendConfirmed = true)) { v2 -> refusal(v2); done(v2) }
                 }
+                hotQuestion = asker to card
             } else {
                 refusal(v)
                 done(v)
@@ -949,6 +1043,7 @@ class MainActivity : Activity() {
     }
 
     private var onStorage: ((Boolean) -> Unit)? = null
+    private var onMicrophone: ((Boolean) -> Unit)? = null
 
     /** Accès au dossier Download (import et export de recettes) ; Android le demande une fois. */
     fun withStorage(then: (Boolean) -> Unit) {
@@ -958,12 +1053,31 @@ class MainActivity : Activity() {
         requestPermissions(perms, STORAGE_REQUEST)
     }
 
+    /** Le microphone est demandé seulement quand la personne veut enregistrer. */
+    fun withMicrophone(then: (Boolean) -> Unit) {
+        val perm = android.Manifest.permission.RECORD_AUDIO
+        if (checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED) { then(true); return }
+        onMicrophone = then
+        try {
+            requestPermissions(arrayOf(perm), MICROPHONE_REQUEST)
+        } catch (_: Exception) {
+            onMicrophone = null
+            then(false)
+        }
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != STORAGE_REQUEST) return
         val ok = grantResults.isNotEmpty() && grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }
-        onStorage?.invoke(ok)
-        onStorage = null
+        when (requestCode) {
+            STORAGE_REQUEST -> { onStorage?.invoke(ok); onStorage = null }
+            MICROPHONE_REQUEST -> {
+                val callback = onMicrophone
+                onMicrophone = null
+                callback?.invoke(ok)
+            }
+            else -> return
+        }
         immersive()
     }
 
@@ -1052,15 +1166,23 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ appli d'origine
 
+    private var endingVendorSession = false
+
     /** Retour depuis l'appli d'origine : on la coupe du moteur, on reprend la main, on importe. */
     private fun endVendorSession() {
-        prefs.vendorSession = false
+        if (endingVendorSession) return
+        endingVendorSession = true
         toast(tr("Reprise de la main sur le robot…"))
         Thread {
             val sync = LidlSync(this, prefs, app.recipes, app.log)
             sync.forceStop()
             sync.setVendorHardware(false)
-            main.post { machine.resumePort() }
+            main.post {
+                // Seulement maintenant : avant, une interface qui se connecte reprendrait le port sous l'appli d'origine.
+                prefs.vendorSession = false
+                endingVendorSession = false
+                machine.resumePort()
+            }
             // Base de l'appli d'origine : copiée seulement quand son format est connu (Connect).
             if (!prefs.robot.stockImport) return@Thread
             val r = sync.importNow()
@@ -1111,6 +1233,9 @@ class MainActivity : Activity() {
 
     /** Paramètres Android (accès caché), avec le bouton « Retour à Toque » pour en revenir. */
     fun openAndroidSettings() = openOutside(Intent(android.provider.Settings.ACTION_SETTINGS))
+
+    /** Paramètres Wi-Fi Android, avec le bouton « Retour à Toque » pour en revenir. */
+    fun openWifiSettings() = openOutside(Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
 
     /**
      * L'appli Magisk (ses notifications, les droits accordés), sans passer par un PC. Elle est ouverte par
@@ -1168,6 +1293,7 @@ class MainActivity : Activity() {
         /** L'écran de démarrage choisi (cuisson manuelle) a déjà été ouvert dans ce processus. */
         private var startScreenShown = false
         private const val STORAGE_REQUEST = 7
+        private const val MICROPHONE_REQUEST = 8
         /** L'appli Magisk sous son nom d'origine (son réglage « Masquer l'appli » lui en donne un autre). */
         const val MAGISK_PACKAGE = "com.topjohnwu.magisk"
         private const val PRESS = 2

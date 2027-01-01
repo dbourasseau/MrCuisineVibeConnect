@@ -267,6 +267,8 @@ response has `Connection: close`, `Cache-Control: no-store` (images: `private, m
 | GET | `/api/recipes/{id}/image` | yes | recipe image bytes |
 | POST | `/api/recipes/{id}/servings` | yes | number of people of a recipe, saved on the robot |
 | POST | `/api/recipes/{id}/favorite` | yes | favourite of a recipe, saved on the robot |
+| POST | `/api/recipes/{id}/image` | yes | the photo of an own recipe, sent as base64; the robot shrinks it |
+| POST | `/api/recipes/{id}/notes` | yes | the notes of an own recipe (plain text) |
 | POST | `/api/recipes` | yes | a new own recipe written on the phone; the robot names it |
 | GET | `/api/recipes/{id}/edit` | yes | an own recipe as stored, with its version, for the phone's editor |
 | POST | `/api/recipes/{id}/edit` | yes | save an own recipe written on the phone |
@@ -363,7 +365,7 @@ section 5.
 | param | default | values |
 |---|---|---|
 | `q` | "" | free text, ≤ 100 characters (tolerant search: accents, plurals, typos) |
-| `filter` | `all` | `all`, `recent`, `frequent`, `favorites`, `user`, `community`, `mealie`, `quick`, `category` |
+| `filter` | `all` | `all`, `recent`, `frequent`, `favorites`, `user`, `community`, `lidl_community`, `imported`, `mealie`, `tandoor`, `vegetarian`, `quick`, `category` |
 | `category` | — | with `filter=category` only (required then): a category name, 1–100 characters, no control character |
 | `offset` | 0 | 0–100000 |
 | `limit` | 20 | clamped to 1–50 (the phone asks 48) |
@@ -389,7 +391,9 @@ A category that no longer exists gives an empty page, not an error. Reply:
  "filters":[{"filter":"all"},{"filter":"recent"},{"filter":"frequent"},{"filter":"favorites"},{"filter":"user"},
   {"filter":"quick"},{"filter":"category","category":"Desserts"},{"filter":"category","category":"Soupes"}]}
 ```
-`user`: the robot owner's own recipe ("Ma recette"). `rating`: average out of 5, 0 if none. Errors:
+`user`: the robot owner's own recipe ("Ma recette"). `rating`: average out of 5, 0 if none. Two fields are there only
+when they say something (Toque 0.17.0 or later): `"author"`, and `"vegetarian":true` when the category or a label of the
+recipe says vegetarian or vegan. Errors:
 `400 bad_request` for a bad parameter (unknown `filter`, `category` missing, empty or too long with
 `filter=category`, `category` given with another filter).
 
@@ -397,7 +401,10 @@ A category that no longer exists gives an empty page, not an error. Reply:
 its screen. Always `all`, `recent`, `frequent`, `favorites`; then `user` when the catalogue holds a
 personal recipe or `user` is the requested filter; `community` likewise, for recipes received from
 toqueapp.org (a phone that does not know this filter drops the entry: those recipes stay under `all` and
-in the search); `quick`; then up to 30 categories, alphabetical
+in the search). When the catalogue contains contributions from members of monsieur-cuisine.com,
+`lidl_community` selects those contributions and `imported` selects official Lidl recipes and
+imports from the stock app. Each is also available when selected. Older clients skip unknown
+filters. `vegetarian` comes when at least one recipe carries such a label. The remaining filters include `quick` and up to 30 categories, alphabetical
 (accents ignored). Each entry is exactly the `filter` (and `category`) to send back. The phone shows
 the fixed ones with its own translations (same French keys as the robot) and category names as
 they are, and skips a `filter` it does not know. Why on the first page rather than a route of its
@@ -434,7 +441,8 @@ tap; the robot's answer to `POST …/servings` then confirms it (same values). A
 this field sends none: the phone uses its own interface language.
 
 `source` says where the recipe comes from, the robot's `RecipeSource` in lower case: `imported` (Lidl),
-`user` (« Ma recette », same as `user` true), `community` (toqueapp.org) or `mealie` (a self-hosted Mealie
+`lidl_community` (members of monsieur-cuisine.com), `user` (« Ma recette », same as `user` true),
+`community` (toqueapp.org) or `mealie` (a self-hosted Mealie
 server, read-only on the robot: its page says « Depuis Mealie », and « Ma version » makes an own copy,
 `POST /api/recipes/{id}/copy`, the Mealie recipe staying as it is). Absent on a robot from before this
 field: the phone then knows only `user`. A value it does not know (a newer robot) reads as `imported`.
@@ -478,6 +486,35 @@ Any paired phone may do it, no confirmation; nothing is journaled and the revisi
 changes). Reply `{"id":"perso-veloute-de-potimarron","favorite":true}`. Errors: `404 not_found` (unknown recipe),
 `409 unsupported` (a host that cannot), `504` as for commands. A robot from before this route has no `can.favorite`:
 the phone keeps its « ★ Favori » label and never calls it.
+
+### POST /api/recipes/{id}/image, POST /api/recipes/{id}/notes
+
+Two additive routes for **own recipes only** (`perso-…`, the ones the phone can edit). Nothing existing changes: an
+older phone never calls them, and an older robot answers `404`/`405` (no `perso-…` route of this shape) or
+`409 unsupported` (a host without them).
+
+`POST /api/recipes/{id}/image`, body `{"type":"image/jpeg","data":"<base64>"}`, strictly those two fields. `type` is
+`image/jpeg`, `image/png` or `image/webp` (`400 bad_request` otherwise), `data` standard base64 with padding and no
+line breaks. At most **4 MiB of image** (`413 too_large`): this route and only this one accepts a larger request body
+(about 5.4 MiB), and only with an `Authorization` header. The robot checks that the bytes are really that type and that
+the header gives plausible dimensions (`422 bad_image`), then **shrinks it on the robot** (the tablet has 1 GB of
+memory): it decodes at a reduced size, turns it by its EXIF orientation, brings the longest side to 1280 px at most
+(never enlarges), puts a transparent image on white and keeps it as a JPEG (quality 85). The new photo replaces the
+previous one (a file sent by this route; a photo shared with a Lidl recipe is never deleted). Reply
+`{"ok":true,"revision":N}`; nothing is journaled and the revision does not move. Errors: `404 not_found`,
+`409 not_user` (not an own recipe), `409 cooking` (the recipe is being cooked), `409 editing` (open in the robot's
+editor), `409 unsupported`, `504` as for commands. The sheet's `hasImage` and the catalogue's `hasImage` turn true;
+`GET /api/recipes/{id}/image` gives the shrunk JPEG.
+
+`POST /api/recipes/{id}/notes`, body `{"notes":"text"}`, strictly that one field. **Plain text**, at most
+`2000` characters after trimming (`422 too_long`); line breaks (`\n`, `\r\n` is turned into `\n`) and tabs are
+kept, any other control character is refused (`400 bad_request`, `field: "notes"`). An empty string clears the notes.
+Same reply and same errors as the photo. The notes are stored in the recipe's own `notes` field (already part of
+the recipe file) and come back on the sheet, `GET /api/recipes/{id}`, as `notes` (written only when not empty, and
+only for own recipes). The step editor's `POST …/edit` does not touch them.
+
+Host: `writesPhotos`/`writePhoto(id, bytes, contentType)` and `writesNotes`/`writeNotes(id, notes)`, default
+unsupported. Client: `setPhoto(id, bytes, contentType)` and `setNotes(id, notes)`.
 
 ### Own recipes written on the phone (`/api/recipes`, `…/edit`, `…/copy`)
 
@@ -1021,7 +1058,7 @@ differ, so compute countdowns from the moment the response arrived, not from `se
 | `motorOn`, `heaterOn` | reported by the base |
 | `turbo` | a Turbo press is running |
 | `tempKnown` | the base is measuring the temperature right now. Written only when `false`: absent means `true` (the Connect, an older robot). `false` on the Smart outside a heating (its base measures only while heating, and during a heated job) and on a Connect in deep sleep (`standby`): `tempC` is then not a measurement, do not show it. Read it together with `hasSample` |
-| `weightValid` | `weightG` is a real weighing: link `READY`, a sample, scale state normal, motor and Turbo stopped (with the blade turning, the Connect's base sends 0), base not in deep sleep (`standby`). Written only when `false`: absent means `true` (or an older robot). Toque 0.12.0 or later |
+| `weightValid` | `weightG` is a real weighing: link `READY`, a sample, scale state normal, motor and Turbo stopped, and the blade still for at least 1 s (with the blade turning, the Connect's base sends 0), base not in deep sleep (`standby`). Written only when `false`: absent means `true` (or an older robot). Toque 0.12.0 or later |
 | `heating` | Toque asks the base to heat right now: a job runs (`RUNNING`, not paused) and its setting has a temperature, no fault. Prefer it to `heaterOn`, which the base also reports during programs that do not heat. Always written by Toque 0.12.0 or later; absent: an older robot, fall back on `heaterOn` |
 | `standby` | the Connect's base is in deep sleep (the robot's setting « Extinction totale »): it has cut its relays and may not answer, and nothing starts until the robot's screen is touched. `link` stays `READY`; the measurements date from before the sleep, so `tempKnown` and `weightValid` are `false`, and `can.start` is refused with the code `standby`. Sleep and wake-up each make a new revision. Written only when `true`: absent means awake, or a robot that does not say it (Toque 0.13.0 has the deep sleep and says nothing here) |
 | `speedLevel` | speed level reported by the base (0 to 10), from the measured blade speed; on a base that does not measure it, the requested speed it echoes. The requested speed stays `job.speed`. A change makes a telemetry revision (like `tempC`). Always written by Toque 0.14.0 or later; absent: an older robot |
@@ -1279,7 +1316,8 @@ English technical message.
 | phones | 8 |
 | catalogue page | ≤ 50 items; `q` ≤ 100 characters |
 | journal | 300 lines, 60 activities kept; ≤ 300 lines per request |
-| image | ≤ 4 MiB |
+| image | ≤ 4 MiB; `POST …/image` body ≤ 5.4 MiB (base64) |
+| notes | ≤ 2000 characters |
 | client response read | ≤ 8 MiB |
 | host call | 5 s (`HOST_TIMEOUT_MS`) |
 

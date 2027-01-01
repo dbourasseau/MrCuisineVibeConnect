@@ -19,6 +19,7 @@ import app.toque.Prefs
 import app.toque.TimeSync
 import app.toque.adb.AdbWifi
 import app.toque.adb.AdbWifiJob
+import app.toque.companion.LanAddress
 import app.toque.companion.RobotCompanion
 import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
@@ -56,7 +57,7 @@ import app.toque.update.Updater
  */
 class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Screen(a) {
     /** Les familles de réglages, dans l'ordre du menu : le quotidien d'abord, le technique ensuite, le soutien en dernier. */
-    enum class Family { SCREEN, KNOB_SOUNDS, RECIPES, COOKING, SAFETY, PHONE, LANGUAGE_TIME, UPDATES, ADVANCED, SUPPORT }
+    enum class Family { SCREEN, KNOB_SOUNDS, RECIPES, AI, COOKING, SAFETY, PHONE, LANGUAGE_TIME, UPDATES, ADVANCED, SUPPORT }
 
     /** D'où viennent les recettes : une pastille chacune, en haut de la famille « Recettes ». Mealie est dans « Autres ». */
     private enum class Source { LIDL, SITE, MEALIE, TANDOOR, MINE, STOCK }
@@ -97,10 +98,14 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
     private val followAdb: () -> Unit = { renderAdbDot() }
     private lateinit var companionText: TextView
     private lateinit var phonesBox: LinearLayout
+    private lateinit var emulateBox: LinearLayout
     /** Point sur « Avancé » et phrase au-dessus de « Machine » : tant que Toque ne pilote pas le vrai moteur. */
     private lateinit var modeDot: View
     /** Point vert sur la case « ADB par Wi-Fi » de « Avancé » quand il est ouvert. */
     private lateinit var adbDot: View
+    /** Points sur les cases « Wi-Fi » (vert : une adresse, ambre : aucune) et « Home Assistant » (activé) de « Téléphone ». */
+    private lateinit var wifiDot: View
+    private lateinit var haDot: View
     private lateinit var modeText: TextView
     private var unsubCompanion: (() -> Unit)? = null
     private var settingTime = false
@@ -124,6 +129,12 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
     private lateinit var tandoorButtons: LinearLayout
     /** Code QR de la page « Soutien » : calculé à la première ouverture de la famille seulement. */
     private lateinit var supportQr: QrView
+    private lateinit var aiKeys: LinearLayout
+    private lateinit var aiModels: LinearLayout
+    private lateinit var aiCosts: TextView
+    private lateinit var aiImageCosts: TextView
+    private lateinit var aiDiets: TextView
+    private lateinit var aiTidy: TextView
 
     override fun build(): View {
         val root = Ui.horizontal(c, Gravity.TOP)
@@ -150,6 +161,7 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
                 Family.SCREEN -> screenPage(page)
                 Family.KNOB_SOUNDS -> knobAndSoundsPage(page)
                 Family.RECIPES -> recipesPage(page)
+                Family.AI -> aiPage(page)
                 Family.COOKING -> cookingPage(page)
                 Family.SAFETY -> safetyPage(page)
                 Family.PHONE -> phonePage(page)
@@ -177,6 +189,7 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
         Family.SCREEN -> tr("Écran")
         Family.KNOB_SOUNDS -> tr("Molette et sons")
         Family.RECIPES -> tr("Recettes")
+        Family.AI -> tr("Assistant IA")
         Family.COOKING -> tr("Cuisson et balance")
         Family.SAFETY -> tr("Sécurité")
         Family.PHONE -> tr("Téléphone")
@@ -190,6 +203,7 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
         Family.SCREEN -> Icon.Kind.SCREEN
         Family.KNOB_SOUNDS -> Icon.Kind.KNOB
         Family.RECIPES -> Icon.Kind.BOOK
+        Family.AI -> Icon.Kind.MIC
         Family.COOKING -> Icon.Kind.POT
         Family.SAFETY -> Icon.Kind.WARNING
         Family.PHONE -> Icon.Kind.PHONE
@@ -294,12 +308,33 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
         // L'image de l'anneau se prépare déjà (une fois par processus) : la roue s'ouvre complète.
         AccentWheel.Ring.get(Ui.u(AccentWheelScreen.RING)) {}
 
+        group(p, tr("Accueil"))
+        val greetRow = Ui.horizontal(c)
+        val greetField = field(a.prefs.greetingName, tr("Prénom"))
+        // Le salut tient sur une ligne au-dessus de l'heure.
+        greetField.filters = arrayOf(android.text.InputFilter.LengthFilter(Prefs.GREETING_MAX))
+        greetField.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
+        fun saveGreeting() {
+            a.hideKeyboard()
+            a.prefs.greetingName = greetField.text.toString().trim()
+            a.toast(tr("Prénom enregistré"), Ui.OK)
+        }
+        greetField.setOnEditorActionListener { _, _, _ -> saveGreeting(); true }
+        greetRow.addView(greetField, LinearLayout.LayoutParams(0, Ui.u(52), 1f).apply { rightMargin = Ui.u(10) })
+        greetRow.addView(Ui.button(c, tr("Enregistrer"), Ui.Style.PRIMARY, Icon.Kind.CHECK, height = 52, textSize = 18f) { saveGreeting() })
+        p.addView(greetRow, Ui.lp(t = 8))
+        p.addView(hint(tr("Affiché sur l'écran d'accueil (« Bonjour, … »). Laissez vide pour masquer.")), Ui.lp(t = 4, b = 8))
+
         group(p, tr("Veille"))
         // Le délai au repos, et ce que fait l'écran pendant un programme : sur leur écran.
         p.addView(link(tr("Veille de l'écran")) { a.push(StandbyScreen(a)) })
         standbyText = hint("")
         p.addView(standbyText, Ui.lp(b = 8))
         refreshStandby()
+        line(p)
+        p.addView(toggle(tr("Réveil par la balance"), a.prefs.wakeOnScale) { a.prefs.wakeOnScale = it }, Ui.lp(t = 8))
+        p.addView(hint(tr("Poser ou retirer quelque chose sur la balance rallume l'écran, une fois le poids stabilisé. Le couvercle et les programmes le rallument toujours.")),
+            Ui.lp(t = 4, b = 8))
         // Extinction totale (#74) : la base du Connect sait couper ses relais, pas celle du Smart. Ici plutôt que sur
         // l'écran Veille de l'écran, qui tient en entier sur l'écran du robot.
         if (RobotProfiles.active === RobotProfiles.MC_CONNECT) {
@@ -374,6 +409,120 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
         renderSources()
     }
 
+    private fun aiPage(p: LinearLayout) {
+        val s = app.toque.ai.AiSettings(c)
+        group(p, tr("Assistant IA"))
+        p.addView(toggle(tr("Traitement cloud"), s.cloud) { s.cloud = it; refreshAi() })
+        p.addView(hint(tr("Les demandes et les enregistrements sont envoyés directement au fournisseur choisi (OpenAI ou Mistral) lorsque le cloud est activé. Des frais API peuvent s'appliquer.")), Ui.lp(b = 8))
+        // Les clés d'abord, bien visibles : sans clé, rien d'autre sur cette page ne sert.
+        group(p, tr("Clés API"))
+        aiKeys = Ui.vertical(c)
+        p.addView(aiKeys, Ui.lp(t = 4, b = 8))
+        group(p, tr("Modèles"))
+        aiModels = Ui.vertical(c)
+        p.addView(aiModels)
+        val langs = app.toque.ai.AiSettings.languages.map { code ->
+            code to if (code == "auto") tr("Automatique") else java.util.Locale(code).getDisplayLanguage(app.toque.core.i18n.I18n.locale)
+        }
+        p.addView(choice(tr("Langue"), dropdown(langs, s.language) { s.language = it }))
+        group(p, tr("Recherche vocale"))
+        p.addView(choice(tr("Sensibilité du microphone"), dropdown(listOf(4, 8, 16, 32).map { it.toString() to "×$it" },
+            s.sensitivity.toString()) { s.sensitivity = it.toInt() }))
+        p.addView(toggle(tr("Reconnaissance automatique"), s.automatic) { s.automatic = it })
+        p.addView(hint(tr("Après l'arrêt de l'enregistrement, envoyer automatiquement la prise si le cloud est actif.")), Ui.lp(b = 8))
+        p.addView(toggle(tr("Proposer des recettes IA"), s.offerRecipes) { s.offerRecipes = it })
+        p.addView(toggle(tr("Lire les étapes de cuisson"), s.speech) { s.speech = it })
+        p.addView(hint(tr("Lecture par une voix Android installée sur le robot, si disponible.")), Ui.lp(b = 8))
+        group(p, tr("Recettes IA"))
+        p.addView(link(tr("Régime et intolérances")) { a.push(AiDietScreen(a)) })
+        aiDiets = hint("")
+        p.addView(aiDiets, Ui.lp(b = 8))
+        p.addView(choice(tr("Créer une image de la recette"), dropdown(listOf(
+            app.toque.ai.AiSettings.IMAGE_ASK to tr("Demander à chaque fois"),
+            app.toque.ai.AiSettings.IMAGE_ALWAYS to tr("Toujours"),
+            app.toque.ai.AiSettings.IMAGE_NEVER to tr("Jamais"),
+        ), s.images) { s.images = it }))
+        p.addView(hint(tr("À l'enregistrement d'une recette IA, son titre et ses ingrédients peuvent être envoyés à %s pour créer une image du plat. Chaque image est facturée sur votre clé API.", s.imageProvider.label)), Ui.lp(b = 8))
+        p.addView(choice(tr("Modèle d'image"), dropdown(s.imageProvider.image.map { it to it }, s.imageModel) { s.imageModel = it }))
+        p.addView(choice(tr("Qualité de l'image"), dropdown(listOf("low" to tr("Basse"), "medium" to tr("Moyenne"), "high" to tr("Haute")),
+            s.imageQuality) { s.imageQuality = it }))
+        // Ce que le robot a retenu de la liste de courses rangée par l'IA, et de quoi l'oublier.
+        group(p, tr("Liste de courses"))
+        aiTidy = hint("")
+        p.addView(aiTidy, Ui.lp(b = 4))
+        p.addView(link(tr("Oublier les rayons et les regroupements")) {
+            a.confirm(tr("Oublier les rayons et les regroupements ?"), tr("La liste de courses n'est plus rangée par rayon, et plus rien n'est réuni d'office. Ce qui est déjà réuni sur la liste le reste."),
+                tr("Oublier"), icon = Icon.Kind.CART) { a.app.plan.forgetTidy(); refreshAi() }
+        })
+        group(p, tr("Coûts estimés"))
+        aiCosts = hint("")
+        p.addView(aiCosts, Ui.lp(b = 6))
+        aiImageCosts = hint("")
+        p.addView(aiImageCosts, Ui.lp(b = 12))
+        fillAiModels()
+        refreshAi()
+    }
+
+    /** Une ligne par fournisseur : son nom, l'état de sa clé, et un vrai bouton pour la saisir ou la changer. */
+    private fun fillAiKeys() {
+        val s = app.toque.ai.AiSettings(c)
+        aiKeys.removeAllViews()
+        for (pr in app.toque.core.ai.AiProviders.all) {
+            val has = s.hasKey(pr)
+            val row = Ui.horizontal(c)
+            row.addView(Ui.text(c, pr.label, 20f, Ui.TEXT, Ui.MEDIUM), Ui.lp(Ui.WRAP, Ui.WRAP, r = 14))
+            row.addView(Ui.chip(c, if (has) tr("Clé enregistrée") else tr("Pas de clé"), if (has) Icon.Kind.CHECK else Icon.Kind.WARNING,
+                color = if (has) Ui.OK else Ui.WARN))
+            row.addView(View(c), LinearLayout.LayoutParams(0, 1, 1f))
+            row.addView(Ui.button(c, if (has) tr("Modifier la clé") else tr("Saisir la clé API"),
+                if (has) Ui.Style.SECONDARY else Ui.Style.PRIMARY, height = 50, textSize = 17f) { a.push(AiKeyScreen(a, pr)) })
+            aiKeys.addView(row, Ui.lp(t = 8))
+        }
+    }
+
+    /** Fournisseur et modèle de chaque fonction ; la liste des modèles suit le fournisseur choisi. */
+    private fun fillAiModels() {
+        val s = app.toque.ai.AiSettings(c)
+        val providers = app.toque.core.ai.AiProviders
+        openList?.dismiss()
+        aiModels.removeAllViews()
+        aiModels.addView(choice(tr("Fournisseur pour la voix"), dropdown(providers.forSpeech.map { it.id to it.label }, s.speechProvider.id) {
+            s.speechProvider = providers.of(it); aiModels.post { fillAiModels(); refreshAi() }
+        }))
+        aiModels.addView(choice(tr("Modèle de transcription"), dropdown(s.speechProvider.transcription.map {
+            it to if (it == "whisper-1") "$it · " + tr("ancien modèle") else it
+        }, s.transcriptionModel) { s.transcriptionModel = it; refreshAi() }))
+        aiModels.addView(choice(tr("Fournisseur pour le texte"), dropdown(providers.forText.map { it.id to it.label }, s.textProvider.id) {
+            s.textProvider = providers.of(it); aiModels.post { fillAiModels(); refreshAi() }
+        }))
+        aiModels.addView(choice(tr("Modèle pour les recettes"), dropdown(s.textProvider.text.map { it to it }, s.textModel) {
+            s.textModel = it; refreshAi()
+        }))
+        aiModels.addView(hint(tr("La recherche utilise toujours le petit modèle du fournisseur (%s).", s.searchModel)), Ui.lp(b = 8))
+    }
+
+    private fun refreshAi() {
+        if (!::aiCosts.isInitialized) return
+        val s = app.toque.ai.AiSettings(c)
+        val models = app.toque.core.ai.AiModels
+        fillAiKeys()
+        val diets = app.toque.core.ai.AiDiets.of(s.diets)
+        aiDiets.text = if (diets.isEmpty()) tr("Aucune contrainte : les recettes IA ne suivent aucun régime particulier.")
+            else diets.joinToString(" · ") { it.label }
+        val memory = a.app.plan.memory
+        aiTidy.text = tr("Le bouton de la liste de courses envoie les noms des articles au fournisseur du texte, qui dit leur rayon et propose les lignes à réunir. Retenu sur le robot : le rayon de %d produits, %d regroupements.",
+            memory.sections.size, memory.joins)
+        // Pas de prix par image dans la documentation de ces modèles : le tarif au jeton, et le coût réel de la dernière.
+        val last = s.lastImageCost
+        aiImageCosts.text = tr("Image : %.2f USD par million de jetons d'image ; le coût d'une image dépend de la qualité choisie.",
+            models.IMAGE_OUTPUT) + (if (last > 0) "\n" + tr("Dernière image créée : %.4f USD", last) else "")
+        // Un modèle sans tarif dans la documentation n'a pas d'estimation : rien n'est inventé.
+        fun usd(v: Double?) = if (v == null) tr("tarif non documenté") else String.format(app.toque.core.i18n.I18n.locale, "%.4f USD", v)
+        aiCosts.text = tr("Une minute de voix (%s) : %s\nUne recherche (%s) : %s\nUne recette (%s) : %s\nTarifs indicatifs des 21 et 22/12/2026.",
+            s.transcriptionModel, usd(models.audioCost(s.transcriptionModel, 60.0)),
+            s.searchModel, usd(models.searchCost(s.searchModel)), s.textModel, usd(models.recipeCost(s.textModel)))
+    }
+
     /** Les pastilles des sources de recettes, et la page de celle qui est choisie. */
     private fun renderSources() {
         openList?.dismiss()
@@ -434,6 +583,24 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
             a.app.recipes.refreshLater()
         }, Ui.lp(t = 8))
         p.addView(hint(tr("Cache les recettes officielles (liste, recherche, favoris) sans les effacer et coupe leur synchro nocturne. Les recettes de vos sources JSON restent.")),
+            Ui.lp(t = 4, b = 8))
+        line(p)
+        if (chosen === RobotProfiles.MC_CONNECT) {
+            p.addView(toggle(tr("Inclure les recettes du Monsieur Cuisine Smart"), a.prefs.includeSmartRecipes) {
+                a.prefs.includeSmartRecipes = it
+                a.app.recipes.refreshLater()
+                if (it) a.toast(tr("Pris en compte à la prochaine synchronisation"))
+            }, Ui.lp(t = 8))
+            p.addView(hint(tr("Ajoute les recettes du Smart compatibles avec votre Connect.")),
+                Ui.lp(t = 4, b = 8))
+            line(p)
+        }
+        p.addView(toggle(tr("Inclure les recettes des membres"), a.prefs.includeMemberRecipes) {
+            a.prefs.includeMemberRecipes = it
+            a.app.recipes.refreshLater()
+            if (it) a.toast(tr("Pris en compte à la prochaine synchronisation"))
+        }, Ui.lp(t = 8))
+        p.addView(hint(tr("Ajoute les recettes des membres de monsieur-cuisine.com pour les robots sélectionnés. Retrouvez-les dans le filtre « Communauté Lidl ».")),
             Ui.lp(t = 4, b = 8))
         line(p)
         p.addView(toggle(tr("Recettes des autres langues"), a.prefs.foreignRecipes) {
@@ -602,6 +769,14 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
         p.addView(toggle(tr("Tare automatique aux étapes de pesée des recettes"), a.prefs.autoTareSteps) { a.prefs.autoTareSteps = it }, Ui.lp(t = 8))
         p.addView(hint(tr("En passant à une étape « Pesez… », la balance repart de zéro : seul ce que vous ajoutez est compté. Jamais pendant un programme.")),
             Ui.lp(t = 4, b = 8))
+        line(p)
+        p.addView(toggle(tr("Prévenir avant de passer une étape non terminée"), a.prefs.warnSkipIncomplete) { a.prefs.warnSkipIncomplete = it }, Ui.lp(t = 8))
+        p.addView(hint(tr("Demande confirmation sur « Suivant » si l'étape machine n'a pas encore tourné ou si l'ingrédient n'a pas encore été pesé.")),
+            Ui.lp(t = 4, b = 8))
+        line(p)
+        p.addView(toggle(tr("Confirmer les réglages importés avant de lancer"), a.prefs.confirmImportedSteps) { a.prefs.confirmImportedSteps = it }, Ui.lp(t = 8))
+        p.addView(hint(tr("Affiche « J'ai vérifié ce réglage » avant chaque étape machine importée. Les contrôles de sécurité du robot restent toujours actifs.")),
+            Ui.lp(t = 4, b = 8))
         // Vapeur : seulement sur un robot qui mesure la température du bol (le Smart garde son propre programme).
         if (a.prefs.robot.capabilities.measuresTemperature) {
             line(p)
@@ -640,6 +815,11 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
         bowl.addView(button, Ui.lp(Ui.WRAP, Ui.WRAP, l = 16))
         p.addView(bowl, Ui.lp(t = 2, b = 8))
 
+        // Cuisson manuelle : remettre le réglage d'ouverture après une cuisson.
+        group(p, tr("Cuisson manuelle"))
+        p.addView(toggle(tr("Réinitialiser après cuisson manuelle"), a.prefs.resetManualAfterCook) { a.prefs.resetManualAfterCook = it }, Ui.lp(t = 8))
+        p.addView(hint(tr("Après une cuisson manuelle, le bouton OK remet la durée, la température et la vitesse à leur réglage d'ouverture.")), Ui.lp(t = 4, b = 8))
+
         // Programmes affichés (#130) et leur ordre : au moins un reste visible, ▲ ▼ déplacent d'un cran.
         group(p, tr("Programmes"))
         // Le titre du groupe et, à sa droite, le bouton d'ordre d'origine (montré seulement si l'ordre a changé).
@@ -664,17 +844,25 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
         p.addView(list, Ui.lp(l = -24, r = -24))
         renderPrograms(list, reset, null)
 
-        // Cuisson manuelle : remettre le réglage d'ouverture après une cuisson.
-        group(p, tr("Cuisson manuelle"))
-        p.addView(toggle(tr("Réinitialiser après cuisson manuelle"), a.prefs.resetManualAfterCook) { a.prefs.resetManualAfterCook = it }, Ui.lp(t = 8))
-        p.addView(hint(tr("Après une cuisson manuelle, le bouton OK remet la durée, la température et la vitesse à leur réglage d'ouverture.")), Ui.lp(t = 4, b = 8))
+        // Les programmes du Smart sur le Connect : ils s'ajoutent à la liste du dessus, qui se refait aussitôt.
+        emulateBox = Ui.vertical(c)
+        line(emulateBox)
+        emulateBox.addView(toggle(tr("Émulation des programmes du Smart"), a.prefs.emulateSmartPrograms) {
+            a.prefs.emulateSmartPrograms = it
+            val before = list.height
+            renderPrograms(list, reset, null)
+            // La liste grandit ou rapetisse au-dessus : l'interrupteur reste sous le doigt.
+            list.post { pane.scrollBy(0, list.height - before) }
+        }, Ui.lp(t = 8))
+        emulateBox.addView(hint(tr("Ajoute les programmes automatiques du Smart, adaptés aux paliers de température du Connect.")), Ui.lp(t = 4, b = 8))
+        p.addView(emulateBox, Ui.lp(t = 8))
     }
 
     /** Les lignes de la liste des programmes : ▲ ▼, le nom, l'interrupteur « affiché ». [moved] : la ligne à mettre en évidence. */
     private fun renderPrograms(list: LinearLayout, reset: View, moved: Feature?) {
-        val features = ProgramsScreen.features(a.prefs.programOrder)
+        val features = ProgramsScreen.features(a.prefs.programOrder, a.prefs)
         list.removeAllViews()
-        reset.visibility = if (features == ProgramsScreen.features()) View.GONE else View.VISIBLE
+        reset.visibility = if (features == ProgramsScreen.features(a.prefs)) View.GONE else View.VISIBLE
         fun move(f: Feature, by: Int) {
             val order = features.toMutableList()
             val i = order.indexOf(f)
@@ -774,6 +962,34 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
             if (comp != null) comp.setRemoteStart(on) else a.prefs.remoteStart = on
         }, Ui.lp(t = 8))
         p.addView(hint(tr("Un téléphone appairé peut lancer une cuisson manuelle, couvercle fermé et bol en place.")), Ui.lp(t = 4, b = 8))
+
+        line(p)
+        // Le réseau du robot : sa puce Wi-Fi, et l'état publié pour Home Assistant, chacun sur son écran.
+        val net = Ui.horizontal(c)
+        val wifi = tile("Wi-Fi") { a.push(WifiScreen(a)) }
+        wifiDot = dot(wifi)
+        val ha = tile("Home Assistant") { a.push(HomeAssistantScreen(a)) }
+        haDot = dot(ha)
+        net.addView(wifi, LinearLayout.LayoutParams(0, Ui.u(52), 1f).apply { rightMargin = Ui.u(8) })
+        net.addView(ha, LinearLayout.LayoutParams(0, Ui.u(52), 1f))
+        p.addView(net, Ui.lp(t = 8, b = 8))
+        renderNetwork()
+    }
+
+    /** Un point avant le chevron d'une case de réglage. */
+    private fun dot(tile: LinearLayout): View = View(c).also {
+        it.background = Ui.round(Ui.OK, 5f)
+        tile.addView(it, tile.childCount - 1, LinearLayout.LayoutParams(Ui.u(10), Ui.u(10)).apply { rightMargin = Ui.u(10) })
+    }
+
+    /** L'état des deux cases, sans rien demander au système (l'adresse seule dit que le Wi-Fi est là). */
+    private fun renderNetwork() {
+        if (!::wifiDot.isInitialized) return
+        val ok = !LanAddress.ipv4().isNullOrEmpty()
+        wifiDot.background = Ui.round(if (ok) Ui.OK else Ui.WARN, 5f)
+        wifiDot.contentDescription = if (ok) tr("Connecté") else tr("Wi-Fi déconnecté")
+        haDot.contentDescription = tr("Activé")
+        haDot.visibility = if (a.prefs.mqttEnabled) View.VISIBLE else View.GONE
     }
 
     private fun languageAndTimePage(p: LinearLayout) {
@@ -919,8 +1135,7 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
                 val t = tile(tool.first, tool.second)
                 if (tool.first == adb) {
                     // Un point tant qu'ADB par Wi-Fi est ouvert, d'après le dernier état lu (aucune commande root ici).
-                    adbDot = View(c).apply { background = Ui.round(Ui.OK, 5f); contentDescription = tr("Activé") }
-                    t.addView(adbDot, t.childCount - 1, LinearLayout.LayoutParams(Ui.u(10), Ui.u(10)).apply { rightMargin = Ui.u(10) })
+                    adbDot = dot(t).apply { contentDescription = tr("Activé") }
                 }
                 two.addView(t, LinearLayout.LayoutParams(0, Ui.u(52), 1f).apply { if (i == 0 && pair.size > 1) rightMargin = Ui.u(8) })
             }
@@ -1138,6 +1353,9 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
         robotText.text = if (!a.prefs.robotConfirmed) tr("Pas encore choisi : la liaison avec la base reste fermée en « Machine réelle ».")
             else p.displayName + " (" + p.models.joinToString(", ") + ")" + if (p.tested) "" else
                 "\n" + tr("En test : le projet ne l'a pas essayé lui-même, vos retours sont attendus sur GitHub.")
+        if (::emulateBox.isInitialized) {
+            emulateBox.visibility = if (p == RobotProfiles.MC_CONNECT) View.VISIBLE else View.GONE
+        }
     }
 
     private fun renderModes() {
@@ -1308,7 +1526,7 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
         Ui.setButtonEnabled(stopSyncBtn, !SyncProgress.stopRequested)
         val last = a.prefs.lastSyncResult
         val first = when {
-            progress == null -> if (last.isEmpty()) tr("Jamais synchronisé") else tr("Dernière synchro le %s", lastLine(last, a.prefs.lastSyncLang, a.prefs.lastSyncMs))
+            progress == null -> if (last.isEmpty()) tr("Jamais synchronisé") else tr("Dernière synchro le %s", lastLine(last, a.prefs.lastSyncLang, maxOf(a.prefs.lastSyncMs, a.prefs.lastSyncAttemptMs)))
             SyncProgress.stopRequested -> tr("Arrêt en cours…")
             else -> progress
         }
@@ -1441,11 +1659,13 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
     private var unsubTandoor: (() -> Unit)? = null
 
     override fun onShow() {
+        refreshAi()
         mode = a.prefs.mode
         renderModes()
         renderMode()
         renderRobot()
         renderAdbDot()
+        renderNetwork()
         refreshSync()
         renderAccount()
         refreshSite()
@@ -1559,8 +1779,9 @@ class SettingsScreen(a: MainActivity, private val startOn: Family? = null) : Scr
          * tiennent dans la hauteur de l'écran du robot (600 − 68 de barre du haut − 16 de marge = 516 ;
          * 10 × 48 + 9 × 4 = 516).
          */
-        private const val ENTRY = 48
-        private const val ENTRY_GAP = 4
+        // Onze familles (avec « Assistant IA ») dans les 516 px sous la barre de titre : 11 × 44 + 10 × 3 = 514.
+        private const val ENTRY = 44
+        private const val ENTRY_GAP = 3
         /** Page « Soutien » : la page Buy Me a Coffee du projet et le côté de son code QR. */
         private const val DONATE_URL = "https://buymeacoffee.com/toqueapp"
         private const val SUPPORT_QR = 220

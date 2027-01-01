@@ -28,6 +28,7 @@ import app.toque.ui.MainActivity
 import app.toque.ui.Ui
 import app.toque.ui.screens.KnobLightScreen
 import app.toque.ui.screens.ProgramsScreen
+import app.toque.ui.screens.RecipesScreen
 import app.toque.ui.screens.SettingsScreen
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -440,6 +441,149 @@ class KnobLightAndSettingsTest {
      * Réglages › Téléphone : les téléphones appairés sont dans la page, avec « Retirer », sans passer par
      * l'écran d'appairage ; la page suit quand un téléphone s'ajoute ou part.
      */
+    @Test fun sourceMenuKeepsTheTwoCommunitiesSeparate() {
+        val app = start()
+        app.prefs.includeMemberRecipes = true
+        app.recipes.upsertAll(listOf(
+            Recipe("web-41", "Tarte officielle"),
+            Recipe("web-42", "Tarte du membre", source = RecipeSource.LIDL_COMMUNITY),
+            Recipe("toqueapp-7", "Tarte du voisin", source = RecipeSource.COMMUNITY),
+            Recipe("perso-1", "Ma tarte", source = RecipeSource.USER),
+            Recipe("mealie-1", "Gâteau", source = RecipeSource.MEALIE),
+            Recipe("tandoor-1", "Brioche", source = RecipeSource.TANDOOR),
+        ))
+        val recipes = RecipesScreen(activity)
+        activity.push(recipes)
+        idle(4)
+        findDescribed(recipes.view, "Source").single().performClick()
+        idle(3)
+        val root = activity.window.decorView
+        for (label in listOf("Communauté", "Communauté Lidl", "Recettes Lidl officielles", "Tandoor"))
+            assertTrue(label, onScreen(root, label))
+        shot("recettes-sources")
+        click(root, "Communauté Lidl")
+        waitFor("recette du membre") { onScreen(recipes.view, "Tarte du membre") }
+        assertFalse(onScreen(recipes.view, "Tarte officielle"))
+        assertFalse(onScreen(recipes.view, "Tarte du voisin"))
+    }
+
+    /**
+     * Fenêtre « Source » (#190) : ouverte, elle montre tout de suite des coches ; chaque appui allume ou
+     * éteint une origine et la liste suit, « Terminé » ferme, « Toutes » éteint tout et ferme ; la molette
+     * fait la même chose. Lidl est proposé dès qu'il y a une autre origine, même sans recettes de membres.
+     */
+    @Test fun sourceMenuChoosesSeveralSources() {
+        val app = start()
+        app.recipes.upsertAll(listOf(
+            Recipe("web-41", "Tarte officielle"),
+            Recipe("toqueapp-7", "Tarte du voisin", source = RecipeSource.COMMUNITY),
+            Recipe("perso-1", "Ma tarte", source = RecipeSource.USER),
+            Recipe("mealie-1", "Gâteau", source = RecipeSource.MEALIE),
+        ))
+        val recipes = RecipesScreen(activity)
+        activity.push(recipes)
+        idle(4)
+        val root = activity.window.decorView
+        val button = findDescribed(recipes.view, "Source").single()
+        val titles = listOf("Tarte officielle", "Tarte du voisin", "Ma tarte", "Gâteau")
+        fun shownTitles() = titles.filter { onScreen(recipes.view, it) }.toSet()
+        val rows = listOf("Toutes", "Mes recettes", "Communauté", "Recettes Lidl officielles", "Mealie")
+        /** Les lignes de la fenêtre dont la coche est visible ; cherchées dans la carte de la fenêtre (sous son titre
+         *  « Source »), car « Toutes » est aussi une pastille derrière. */
+        fun checked(): List<String> {
+            val card = (findText(root, "Source")!!.parent as View).parent as ViewGroup
+            return rows.filter { label ->
+                val row = findText(card, label)!!.parent as ViewGroup
+                (0 until row.childCount).map { row.getChildAt(it) }.any { it is app.toque.ui.Icon && it.visibility == View.VISIBLE }
+            }
+        }
+        waitFor("tout est montré") { shownTitles() == titles.toSet() }
+        // Ouverte : les origines dans l'ordre des pastilles, « Terminé » tout de suite.
+        button.performClick()
+        idle(3)
+        for (label in listOf("Toutes", "Mes recettes", "Communauté", "Recettes Lidl officielles", "Mealie", "Terminé"))
+            assertTrue(label, onScreen(root, label))
+        assertEquals(listOf("Toutes"), checked())
+        // Un appui allume une origine, la fenêtre reste ouverte, la liste suit.
+        click(root, "Recettes Lidl officielles")
+        assertTrue(activity.overlayKnob != null)
+        waitFor("Lidl seul") { shownTitles() == setOf("Tarte officielle") }
+        assertEquals(listOf("Recettes Lidl officielles"), checked())
+        click(root, "Communauté")
+        assertTrue(activity.overlayKnob != null)
+        waitFor("Lidl et Communauté") { shownTitles() == setOf("Tarte officielle", "Tarte du voisin") }
+        assertEquals(listOf("Communauté", "Recettes Lidl officielles"), checked())
+        shot("recettes-plusieurs-sources")
+        assertNothingCut(root, "Plusieurs sources")
+        // Un second appui éteint.
+        click(root, "Communauté")
+        waitFor("Lidl seul de nouveau") { shownTitles() == setOf("Tarte officielle") }
+        assertEquals(listOf("Recettes Lidl officielles"), checked())
+        click(root, "Communauté")
+        click(root, "Terminé")
+        assertTrue(activity.overlayKnob == null)
+        assertEquals("Communauté, Recettes Lidl officielles", button.contentDescription.toString())
+        assertEquals(setOf("Tarte officielle", "Tarte du voisin"), shownTitles())
+        // Molette (Toutes, Mes recettes, Communauté, Lidl, Mealie, Terminé) : le cadre part de la première
+        // allumée (Communauté) ; un appui l'éteint, la fenêtre reste ouverte.
+        button.performClick()
+        idle(3)
+        assertEquals(listOf("Communauté", "Recettes Lidl officielles"), checked())
+        val knob = activity.overlayKnob!!
+        knob.turn(1)
+        knob.press()
+        waitFor("Lidl seul par la molette") { shownTitles() == setOf("Tarte officielle") }
+        assertEquals(listOf("Recettes Lidl officielles"), checked())
+        assertTrue(activity.overlayKnob != null)
+        // Deux crans en arrière : « Toutes », un appui efface et ferme.
+        knob.turn(-2)
+        knob.press()
+        waitFor("tout est revenu") { shownTitles() == titles.toSet() }
+        assertTrue(activity.overlayKnob == null)
+        // Molette jusqu'au bout : « Terminé » ferme sans rien changer.
+        button.performClick()
+        idle(3)
+        val last = activity.overlayKnob!!
+        last.turn(1)
+        last.turn(20)
+        last.press()
+        idle(3)
+        assertTrue(activity.overlayKnob == null)
+        assertEquals(titles.toSet(), shownTitles())
+    }
+
+    @Test fun smartRecipesSwitchIsOnlyOnConnect() {
+        val app = start()
+        val label = "Inclure les recettes du Monsieur Cuisine Smart"
+        try {
+            for (robot in listOf(RobotProfiles.MC_CONNECT, RobotProfiles.MC_SMART)) {
+                app.prefs.robotId = robot.id
+                RobotProfiles.active = robot
+                val settings = SettingsScreen(activity, SettingsScreen.Family.RECIPES)
+                activity.push(settings)
+                idle(3)
+                val members = "Inclure les recettes des membres"
+                assertFalse(app.prefs.includeMemberRecipes)
+                click(settings.pane, members)
+                assertTrue(app.prefs.includeMemberRecipes)
+                click(settings.pane, members)
+                assertFalse(app.prefs.includeMemberRecipes)
+                if (robot === RobotProfiles.MC_CONNECT) {
+                    assertFalse(app.prefs.includeSmartRecipes)
+                    click(settings.pane, label)
+                    assertTrue(app.prefs.includeSmartRecipes)
+                    shot("recettes-smart-connect")
+                } else {
+                    assertTrue(findText(settings.pane, label) == null)
+                }
+                activity.back()
+            }
+        } finally {
+            app.prefs.robotId = RobotProfiles.MC_CONNECT.id
+            RobotProfiles.active = RobotProfiles.MC_CONNECT
+        }
+    }
+
     @Test fun pairedPhonesAreListedInThePhonePage() {
         val app = start()
         val pairing = app.companion!!.hub.pairing
@@ -693,6 +837,99 @@ class KnobLightAndSettingsTest {
             app.prefs.hiddenPrograms = emptySet()
             app.prefs.robotId = RobotProfiles.MC_CONNECT.id
             RobotProfiles.active = RobotProfiles.MC_CONNECT
+        }
+    }
+
+    /** Les auteurs de plusieurs recettes sous les origines : un seul à la fois, sa pastille s'efface d'un appui. */
+    @Test fun sourceMenuChoosesAnAuthor() {
+        val app = start()
+        app.recipes.upsertAll(listOf(
+            Recipe("perso-1", "Ragoût", source = RecipeSource.USER, author = "Zoé Martin-Delacroix"),
+            Recipe("perso-2", "Curry", source = RecipeSource.USER, author = "Zoé Martin-Delacroix", tags = listOf("Végétarien")),
+            Recipe("perso-3", "Brioche", source = RecipeSource.USER, author = "Paul"),
+            Recipe("toqueapp-7", "Tarte du voisin", source = RecipeSource.COMMUNITY),
+        ))
+        val recipes = RecipesScreen(activity)
+        activity.push(recipes)
+        idle(4)
+        val root = activity.window.decorView
+        val titles = listOf("Ragoût", "Curry", "Brioche", "Tarte du voisin")
+        fun shownTitles() = titles.filter { onScreen(recipes.view, it) }.toSet()
+        waitFor("tout est montré") { shownTitles() == titles.toSet() }
+        findDescribed(recipes.view, "Source").single().performClick()
+        idle(3)
+        assertTrue(onScreen(root, "Auteurs"))
+        assertFalse("une seule recette", onScreen(root, "Paul (1)"))
+        click(root, "Zoé Martin-Delacroix (2)")
+        waitFor("ses recettes") { shownTitles() == setOf("Ragoût", "Curry") }
+        shot("recettes-auteurs")
+        assertNothingCut(root, "Auteurs")
+        click(root, "Terminé")
+        shot("recettes-auteur-choisi")
+        click(root, "Végétarien")
+        waitFor("végétarienne") { shownTitles() == setOf("Curry") }
+        click(root, "Végétarien")
+        click(root, "Zoé Martin-Delacroix ✕")
+        waitFor("tout est revenu") { shownTitles() == titles.toSet() }
+        assertEquals(1, findDescribed(recipes.view, "Source").size)
+    }
+
+    /** Un prénom de la longueur permise tient sur la ligne du salut, dans la langue où elle est la plus longue. */
+    @Test fun theGreetingTakesAName() {
+        val app = start()
+        app.prefs.greetingName = "Marie-Antoinette-Zoé".take(Prefs.GREETING_MAX)
+        activity.home()
+        activity.current!!.onHide()
+        activity.current!!.onShow()
+        idle(3)
+        shot("accueil-prenom")
+        assertTrue(texts(activity.window.decorView).any { it.text.endsWith(", Marie-Antoinette-Zoé") && it.lineCount == 1 })
+        assertNothingCut(activity.window.decorView, "Accueil avec un prénom")
+        app.prefs.greetingName = ""
+    }
+
+    /** Réglages Wi-Fi : la page tient, et rien ne commande la puce tant qu'on n'appuie pas. */
+    @Test fun wifiScreenFits() {
+        start()
+        val seen = java.util.Collections.synchronizedList(ArrayList<String>())
+        val real = app.toque.wifi.WifiControl.shell
+        app.toque.wifi.WifiControl.shell = { cmd, _ -> seen += cmd; app.toque.core.machine.RootShell.Result(0, "U=0\nW=1\nI=192.168.1.42\nD=mWifiInfo SSID: Maison, BSSID: 00, RSSI: -61, Link speed: 72Mbps, Frequency: 2437MHz", "") }
+        try {
+            activity.push(app.toque.ui.screens.WifiScreen(activity))
+            waitFor("état lu") { onScreen(activity.window.decorView, "192.168.1.42") }
+            shot("reglages-wifi")
+            assertNothingCut(activity.window.decorView, "Wi-Fi")
+            assertTrue(seen.toString(), seen.none { "svc wifi" in it })
+            click(activity.window.decorView, "Reconnecter le Wi-Fi")
+            waitFor("relancé") { seen.any { "svc wifi disable" in it && "svc wifi enable" in it } }
+        } finally {
+            app.toque.wifi.WifiControl.shell = real
+        }
+    }
+
+    /** Home Assistant : sa case dans « Téléphone », et un écran où rien n'est coupé une fois l'envoi activé. */
+    @Test fun homeAssistantHasItsOwnScreen() {
+        val app = start()
+        val settings = SettingsScreen(activity)
+        activity.push(settings)
+        idle(3)
+        click(settings.view, "Téléphone")
+        shot("reglages-telephone")
+        assertFalse("la page tient à l'écran", settings.pane.canScrollVertically(1))
+        click(settings.pane, "Home Assistant")
+        val root = activity.window.decorView
+        assertTrue(activity.current is app.toque.ui.screens.HomeAssistantScreen)
+        assertFalse(onScreen(root, "Enregistrer"))
+        try {
+            click(root, "Publier l'état vers Home Assistant (MQTT)")
+            assertTrue(app.prefs.mqttEnabled)
+            assertTrue(onScreen(root, "Enregistrer"))
+            assertTrue(onScreen(root, "Indiquez l'adresse du serveur MQTT"))
+            shot("reglages-home-assistant")
+            assertNothingCut(root, "Home Assistant")
+        } finally {
+            app.prefs.mqttEnabled = false
+            app.homeAssistant.restart()
         }
     }
 }

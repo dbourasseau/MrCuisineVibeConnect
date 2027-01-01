@@ -15,6 +15,79 @@ import org.junit.Test
 class McOnlineTest {
     private fun fixture(name: String) = javaClass.getResourceAsStream("/fixtures/$name")!!.bufferedReader().use { it.readText() }
 
+    @Test fun smartCatalogueComplementsConnectBeforeLanguageSelection() {
+        val connect = McOnline.Entry(1, "today", "Soupe", translationId = 10)
+        val smart = McOnline.Entry(2, "today", "Pain", translationId = 20)
+        val merged = McOnline.withSmartRecipes(listOf(connect), listOf(connect.copy(name = "Autre"), smart, smart))
+        assertEquals(listOf("Soupe", "Pain"), merged.map { it.name })
+        assertFalse(merged.first().smartSupplement)
+        assertTrue(merged.last().smartSupplement)
+        assertFalse(smart.stamp == merged.last().stamp)
+        val foreign = McOnline.withSmartRecipes(emptyList(), listOf(smart.copy(apiId = 3), smart.copy(apiId = 4, name = "Pie", translationId = 40)))
+        val extra = McOnline.missingTranslations(merged, listOf(foreign)).single()
+        assertTrue(extra.smartSupplement)
+        assertEquals(4L, extra.apiId)
+    }
+
+    @Test fun smartVariantsWithDifferentIdsDoNotDuplicateConnectTitles() {
+        val connect = McOnline.Entry(1, "", "Hachis parmentier ", translationId = 10)
+        val sameTitle = McOnline.Entry(2, "", "HACHIS  Parmentier", translationId = 20)
+        val sameTranslation = McOnline.Entry(3, "", "Autre titre", translationId = 10)
+        val omelette = McOnline.Entry(4, "", "Omelette à la feta")
+        val merged = McOnline.withSmartRecipes(listOf(connect, connect.copy(apiId = 5)),
+            listOf(sameTitle, sameTranslation, omelette, omelette.copy(apiId = 6, name = "Omelette a la feta"),
+                McOnline.Entry(7, "", ""), McOnline.Entry(8, "", "")))
+        assertEquals(listOf(1L, 5L, 4L, 7L, 8L), merged.map { it.apiId })
+    }
+
+    @Test fun memberRecipeDoesNotHideAnOfficialSmartRecipe() {
+        val member = McOnline.Entry(1, "", "Pain de mie", translationId = 10, member = true)
+        val official = McOnline.Entry(2, "", "Pain de mie", translationId = 20)
+        val merged = McOnline.withSmartRecipes(listOf(member), listOf(official, official.copy(apiId = 3)))
+        assertEquals(listOf(1L, 2L), merged.map { it.apiId })
+        assertTrue(merged.last().smartSupplement)
+    }
+
+    @Test fun smartTwinKeepsItsTranslationSoOtherLanguagesDoNotDuplicateIt() {
+        // Français : la version Connect est gardée, la version Smart (autre identifiant de traduction) écartée.
+        val fr = McOnline.withSmartRecipes(listOf(McOnline.Entry(1, "", "Risotto", translationId = 10)),
+            listOf(McOnline.Entry(2, "", "RISOTTO", translationId = 20)))
+        assertEquals(listOf(10L, 20L), fr.single().translationIds)
+        // Allemand : seule la version Smart existe ; c'est le même plat.
+        val de = McOnline.withSmartRecipes(emptyList(), listOf(McOnline.Entry(3, "", "Risotto", translationId = 20, language = "de-DE")))
+        assertTrue(McOnline.missingTranslations(fr, listOf(de)).isEmpty())
+        // Inversement, une version Connect étrangère dont la version Smart est déjà là n'est pas reprise.
+        val frSmart = McOnline.withSmartRecipes(emptyList(), listOf(McOnline.Entry(4, "", "Risotto", translationId = 20)))
+        val en = McOnline.withSmartRecipes(listOf(McOnline.Entry(5, "", "Risotto", translationId = 10, language = "en-US")),
+            listOf(McOnline.Entry(6, "", "Risotto", translationId = 20, language = "en-US")))
+        assertTrue(McOnline.missingTranslations(frSmart, listOf(en)).isEmpty())
+    }
+
+    @Test fun excludedStampDependsOnTheSmartRules() {
+        val e = McOnline.Entry(2, "2026-01-01", "Pain", smartSupplement = true)
+        assertEquals("excluded:${McOnline.SMART_RULES}:smart:2026-01-01", e.excludedStamp)
+        assertTrue(McOnline.excluded(e.excludedStamp))
+        assertTrue(McOnline.smartStamp(e.excludedStamp))
+        assertTrue(McOnline.smartStamp(e.stamp))
+        assertFalse(McOnline.smartStamp(e.copy(smartSupplement = false).stamp))
+        // Exclue sous les règles d'avant : la fiche sera relue.
+        assertFalse("excluded:smart:2026-01-01" == e.excludedStamp)
+    }
+
+    @Test fun smartSupplementNeverSilentlyConvertsAnUnsupportedSetting() {
+        fun json(mode: String, speed: Double) = """{"data":{"recipe":{"id":2,"name":"Pain","deviceTypes":["MC3.0"],
+            "servingSizes":[{"steps":[{"deviceSetting":{"mode":"$mode","settings":[{"time":30,"speedFloat":$speed}]}}]}]}}}"""
+        assertNotNull(McOnline.parseRecipe(json("unknown", 1.0)))
+        assertNull(McOnline.parseRecipe(json("unknown", 1.0), smartSupplement = true))
+        assertNull(McOnline.parseRecipe(json("customized", 1.5), smartSupplement = true))
+        assertNull(McOnline.parseRecipe(json("customized", 11.0), smartSupplement = true))
+        val r = McOnline.parseRecipe(json("customized", 3.0), smartSupplement = true)!!
+        val decoded = RecipeCodec.decode(RecipeCodec.encode(r))!!
+        assertTrue(decoded.smartSupplement)
+        assertEquals(listOf("MC3.0"), decoded.devices)
+        assertEquals(3, decoded.steps.single().machine!!.speed)
+    }
+
     @Test fun page() {
         val p = McOnline.parsePage(fixture("mc-online-page.json"))
         assertEquals(3, p.total)
@@ -121,6 +194,49 @@ class McOnlineTest {
         assertTrue(s.all { it.machine!!.program == StepProgram.MANUAL && it.machine!!.tempC == 0 && it.needsReview })
         assertEquals(s[1].machine!!.summary, s[1].text)
         for (step in s) assertTrue(step.machine!!.valid)
+    }
+
+    @Test fun emptyAndRepeatedStepsOfTheSite() {
+        // Relevé sur des fiches réelles : étapes « Mode » sans texte ni réglage, pesée sans texte
+        // (à part, ou ignorée si c'est la même une deuxième fois), texte répété deux fois de suite.
+        fun scale(order: Int, g: Int, text: String? = null) = """{"order":$order,"name":"${text ?: "Mode"}","description":${text?.let { "\"$it\"" } ?: "null"},
+            "deviceSetting":{"mode":"scale","settings":[{"order":0,"temperature":0,"weight":$g}]}}"""
+        fun plain(order: Int, text: String?) = """{"order":$order,"name":"${text ?: "Mode"}","description":${text?.let { "\"$it\"" } ?: "null"},"deviceSetting":null}"""
+        fun mix(order: Int, s: Int) = """{"order":$order,"name":"Mode","description":null,"deviceSetting":{"mode":"customized","reverse":false,
+            "settings":[{"order":0,"speed":5,"speedFloat":5,"temperature":0,"time":$s}]}}"""
+        val raw = listOf(
+            plain(0, "Wlać 100\u00a0g wody."), scale(1, 100),                    // même poids cité : reste à part
+            scale(2, 30, "Dodać 30 g oliwy."), scale(3, 30),                       // la même pesée deux fois
+            plain(4, null), """{"order":5,"name":"Step","description":"","deviceSetting":null}""",                                      // rien à dire
+            scale(6, 15), scale(6, 15),                                            // deux pesées seules
+            plain(7, "Pokroić kapustę."), plain(8, "Pokroić kapustę."), mix(9, 10), // doublon, puis réglage
+            plain(10, "Pokroić kapustę."), mix(11, 10),                            // même geste répété : gardé
+            plain(12, "2 cebule (130 g) obrać."), scale(13, 130, "2 cebule (130 g) obrać."),
+            plain(14, "SLOW COOK"),
+            plain(15, "Posypać natką."), plain(16, null), mix(17, 30),              // texte perdu : réglage à part
+            scale(18, 50, "Dodać 50 g cukru i 50 g masła."), scale(19, 50),        // deux fois 50 g citées : gardée
+            scale(20, 250, "Odważyć 250 g żeberek."), plain(21, "Odważyć 250 g żeberek."), // répété après sa pesée
+            scale(22, 40, "Odważyć 40 g skrobi."), scale(23, 40, "Odważyć 40 g skrobi."),  // la même étape deux fois
+        )
+        val json = """{"data":{"recipe":{"id":900004,"name":"Essai","servingSizes":[{"id":1,"amount":2,
+            "ingredients":[],"steps":[${raw.joinToString(",")}]}]}}}"""
+        val s = McOnline.parseRecipe(json)!!.steps
+        assertEquals(listOf("Wlać 100\u00a0g wody.", "Peser 100 g", "Dodać 30 g oliwy.", "Peser 15 g", "Peser 15 g",
+            "Pokroić kapustę.", "Pokroić kapustę.", "2 cebule (130 g) obrać.", "SLOW COOK", "Posypać natką.", "30 s · vitesse 5",
+            "Dodać 50 g cukru i 50 g masła.", "Peser 50 g", "Odważyć 250 g żeberek.", "Odważyć 40 g skrobi."), s.map { it.text })
+        assertEquals(listOf(null, 100, 30, 15, 15, null, null, 130, null, null, null, 50, 50, 250, 40), s.map { it.weigh?.grams })
+        assertEquals("", s[3].weigh!!.label)
+        assertEquals(listOf(null, null, null, null, null, 10, 10, null, null, null, 30, null, null, null, null), s.map { it.machine?.seconds })
+        assertTrue(s.none { it.text == "Mode" || it.weigh?.label == "Mode" })
+
+        assertTrue(McOnline.gramsCount("Dodać 1\u00a0000\u00a0g wody", 1000) == 1)
+        assertTrue(McOnline.gramsCount("30g masła", 30) == 1)
+        assertEquals(0, McOnline.gramsCount("2 garście", 2))
+        assertEquals(0, McOnline.gramsCount("1,5 kg", 5))
+        assertEquals(0, McOnline.gramsCount("1,5 g drożdży", 5))
+        assertEquals(0, McOnline.gramsCount("1.5 g yeast", 5))
+        assertEquals(0, McOnline.gramsCount("12,5 g", 5))
+        assertEquals(2, McOnline.gramsCount("50 g cukru i 50 g masła", 50))
     }
 
     @Test fun reviews() {

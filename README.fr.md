@@ -19,10 +19,10 @@ aide à le faire vivre.
 
 | Robot | Étiquette sous le robot | État | Installation |
 |---|---|---|---|
-| Monsieur Cuisine **Connect** | SKMC 1200 (A1, B2, C3, D4, E5) | Pris en charge | [Agent IA](AGENTS.md) ou [guide d'installation](docs/INSTALLATION.fr.md), puis `Toque-x.y.z.apk`. Tous les D4 et E5 et certains C3 ont la carte du SKMC 1100 A1 (`spm188a`) : même étape en plus que la ligne suivante ; le script d'installation lit la carte et dit laquelle il voit ([#115](https://github.com/Wuki60/MrCuisineVibeConnect/issues/115)) |
+| Monsieur Cuisine **Connect** | SKMC 1200 (A1, B2, C3, D4, E5, F6) | Pris en charge | [Agent IA](AGENTS.md) ou [guide d'installation](docs/INSTALLATION.fr.md), puis `Toque-x.y.z.apk`. L'étiquette ne dit pas la carte : tous les D4, E5 et F6 vus jusqu'ici et certains B2 et C3 ont celle du SKMC 1100 A1 (`spm188a`), avec la même étape en plus que la ligne suivante ; le script d'installation lit la carte et dit laquelle il voit ([#115](https://github.com/Wuki60/MrCuisineVibeConnect/issues/115), [#183](https://github.com/Wuki60/MrCuisineVibeConnect/issues/183)). F6 : installé par plusieurs propriétaires ([#166](https://github.com/Wuki60/MrCuisineVibeConnect/issues/166)) |
 | Monsieur Cuisine **Connect** | SKMC 1100 A1 | Pris en charge | Pareil, avec une étape de plus, `own-twrp` : TWRP reconstruit autour du noyau du robot ([#10](https://github.com/Wuki60/MrCuisineVibeConnect/issues/10)) |
 | Monsieur Cuisine **Smart** | SKMS 1200 (A1, carte MediaTek, Android 8.1) | **En test** : essayé par des propriétaires de Smart, retours dans [#59](https://github.com/Wuki60/MrCuisineVibeConnect/issues/59) | [Guide du Smart](docs/SMART.md), puis `Toque-smart-x.y.z.apk` |
-| Monsieur Cuisine **Smart** | SKMS 1200 C1 (carte Allwinner, Android 10) | **Pas encore pris en charge** | Autre matériel : le guide du Smart ne s'applique pas ([#59](https://github.com/Wuki60/MrCuisineVibeConnect/issues/59)) |
+| Monsieur Cuisine **Smart** | SKMS 1200 C1 (Allwinner R818, Android 10) | **En test** : rooté et essayé sur de vrais C1, firmware V2.6.5 et V2.7.6 ([#59](https://github.com/Wuki60/MrCuisineVibeConnect/issues/59)) | [Guide du C1, en anglais](docs/SMART-C1-ROOT.en.md) (il faut ouvrir l'écran du robot), puis `Toque-smart-x.y.z.apk` |
 
 Chaque [version](https://github.com/Wuki60/MrCuisineVibeConnect/releases/latest) a deux APK faits du
 même code : **`Toque-x.y.z.apk` pour le Connect** et **`Toque-smart-x.y.z.apk` pour le Smart** (son
@@ -91,7 +91,9 @@ seule** (il suit le robot sans rien commander : écran mural, domotique).
 **Home Assistant** : [Toque Companion for Home Assistant](https://github.com/gornog/toque-companion-homeassistant)
 de @gornog (dans HACS) montre l'état du robot dans Home Assistant par le même appairage, avec seulement
 Pause, Stop et Tare, ou aucune commande en mode *capteurs seulement*. Pour un tel client, appairez-le en
-lecture seule.
+lecture seule. Vous avez déjà un serveur MQTT ? *Réglages › Téléphone › Home Assistant* y publie l'état du robot
+et la recette en cours (désactivé par défaut) ; Home Assistant crée les capteurs tout seul. Toque n'écoute rien
+sur MQTT : rien ne peut commander le robot par là. La connexion n'est pas chiffrée, à garder dans votre réseau.
 
 ## Installer avec un agent IA (Connect)
 
@@ -128,7 +130,7 @@ fait les deux étapes qui demandent le mode téléchargement MediaTek, et TWRP �
    **adaptateur USB-C → USB-A**.
 3. Depuis le dossier du dépôt, lancez les étapes dans l'ordre, chacune quand la précédente le dit :
    `bash tools/setup/toque-setup.sh prepare`, puis `backup`, `flash-twrp` (sur un SKMC 1100 A1,
-   un SKMC 1200 D4 ou E5, `own-twrp` d'abord), `root`, `flash-root`, `android`, `install`, et si vous voulez `wifi`.
+   un SKMC 1200 D4, E5 ou F6, `own-twrp` d'abord), `root`, `flash-root`, `android`, `install`, et si vous voulez `wifi`.
    `bash tools/setup/toque-setup.sh status` dit où vous en êtes.
 4. **Gardez une copie de `~/Toque/backup/`** (clé USB ou cloud) : c'est votre retour en arrière.
 
@@ -193,6 +195,21 @@ distributions pas encore essayées.
   toutes les recettes. Recherche par ingrédients (« poulet, curry »), filtres, favoris.
   Listes **Récentes** (dernières recettes cuisinées) et **Fréquentes** (les plus cuisinées), aussi
   accessibles d'un appui sous la barre de recherche de l'accueil.
+- **Planning de la semaine et liste de courses** : le bouton calendrier d'une recette la pose sur un
+  jour, pour le nombre de personnes voulu ; le planning montre la semaine en sept colonnes (plusieurs
+  recettes par jour, un appui long pour déplacer ou retirer ; une recette retirée emporte ses
+  ingrédients de la liste de courses) et la recette du jour s'affiche sur l'accueil. Un bouton met
+  les ingrédients de la semaine dans la liste de courses, une ligne par
+  produit à acheter quelle que soit la façon dont les recettes l'écrivent (« 3 oignons », « 750 ml
+  bouillon », « 20 g + 1 c. à s. beurre »), avec les recettes qui le demandent ; l'eau du robinet et
+  les moules n'y vont pas. On coche sur le robot, on ajoute ses propres articles, et un **code QR**
+  emporte sur le téléphone ce qui reste à acheter, sans appli ni réseau : collé dans une note, il
+  devient une liste à cocher (le robot donne les étapes pour iPhone et Android). Avec l'assistant IA
+  activé, un bouton de plus **range la liste** : seuls les noms des lignes partent chez votre
+  fournisseur (ni quantités, ni titres de recettes), qui les range par rayon et propose les lignes
+  qui sont un seul article (« huile d'olive » et « huile d'olive vierge extra » s'additionnent, les
+  jaunes d'œufs restent à côté des œufs). On décoche ce qui doit rester séparé, une ligne réunie se
+  sépare de nouveau, et le robot retient les deux pour les listes suivantes. Rien n'y lance une cuisson.
 - **Cuisine pas à pas** : chaque étape se lance d'un appui, l'étape suivante s'affiche toute
   seule, pesée intégrée, reprise après coupure. Les réglages qui se suivent sans geste à faire
   entre eux (rinçage, mixages en plusieurs vitesses…) partent ensemble d'un seul appui : la lame
@@ -212,9 +229,10 @@ distributions pas encore essayées.
   quand une synchronisation la remplace par la même recette de l'autre source (site ou appli
   d'origine).
 - **Pour plus ou moins de personnes** : − / + au-dessus des ingrédients, de la moitié au double de la
-  recette. Tout ce qui se pèse ou se mesure suit (liste, pesées, « 500 g d'eau » dans les étapes),
-  arrondi comme on l'écrirait à la main, avec le même arrondi partout ; œufs et cuillerées sont
-  arrondis au demi. Temps, vitesses et températures restent ceux de la recette testée, avec un rappel
+  recette (jusqu'au quart, 3 au moins, quand elle est prévue pour plus de 6 : muffins, biscuits). Tout ce qui
+  se pèse, se mesure ou se compte suit, dans la liste, les pesées et le texte des étapes (« 500 g d'eau »,
+  « 2-3 œufs », « 1 c. à s. d'huile »), arrondi comme on l'écrirait à la main, avec le même arrondi partout ;
+  œufs et cuillerées sont arrondis au demi. Temps, vitesses et températures restent ceux de la recette testée, avec un rappel
   de surveiller la cuisson, et une alerte quand le bol risque d'être trop plein (2,5 L de liquide au
   maximum).
 - **Mes recettes** : écrivez les vôtres (titre, personnes, durée, une ligne par ingrédient, étapes
@@ -222,6 +240,18 @@ distributions pas encore essayées.
   manuelle), ou faites **votre version** d'une recette Lidl avec le crayon. Les synchronisations n'y
   touchent jamais. Réglages › Recettes › Mes recettes les exporte vers `Download/toque-mes-recettes.json`, ou
   les importe (pour les sauvegarder ou les passer à un autre robot).
+- **Catalogues Lidl**. Dans *Réglages › Recettes › Lidl*, deux options désactivées par défaut
+  permettent de compléter le catalogue officiel. Sur le Connect, *Inclure les recettes du Monsieur
+  Cuisine Smart* ajoute les recettes compatibles du Smart. Sur les deux robots, *Inclure les recettes
+  des membres* ajoute les publications des membres de monsieur-cuisine.com pour les catalogues choisis.
+  Activez les deux pour recevoir les recettes des membres du Smart sur le Connect, puis synchronisez.
+  La désactivation masque les recettes concernées et la prochaine synchronisation réussie les retire.
+- **Filtrer par source**. Dans *Recettes › Source*, *Communauté* désigne toqueapp.org. Quand le
+  catalogue contient des recettes de membres Lidl, *Communauté Lidl* les regroupe et *Recettes Lidl
+  officielles* permet de retrouver les autres recettes Lidl. Cochez-en plusieurs à la fois si vous voulez. Dessous,
+  les **auteurs** qui ont plusieurs recettes ; un auteur se trouve aussi par la recherche, et la liste se trie par
+  auteur. Une pastille **Végétarien** apparaît quand des recettes portent cette étiquette. Tout se combine avec la
+  recherche, les favoris, la durée et les catégories.
 - **Recettes des autres langues** (option dans Réglages › Recettes › Lidl) : les recettes absentes
   dans votre langue sont ajoutées en anglais, français, allemand, espagnol…, une seule fois
   chacune, avec leur langue sur la vignette, et leurs catégories prennent les noms de votre langue.
@@ -229,7 +259,14 @@ distributions pas encore essayées.
   l'interface en catalan).
 - **Sons** : une cloche sonne quand la quantité à peser est atteinte (son au choix dans les
   Réglages), et une mélodie forte retentit à la fin du dernier programme de la recette. Un réglage
-  vérifié (« J'ai vérifié ce réglage ») est mémorisé pour les prochaines fois.
+  vérifié (« J'ai vérifié ce réglage ») est mémorisé pour les prochaines fois ; *Réglages › Cuisson et balance*
+  permet de ne plus le demander pour les recettes importées (toujours demandé pour une recette de l'IA ou un réglage
+  tapé sur un téléphone).
+- **Étape oubliée** : pendant la cuisson, « Suivant » demande confirmation si l'étape n'a pas tourné ou si rien n'a
+  été pesé (*Réglages › Cuisson et balance* pour le couper).
+- **Wi-Fi** : *Réglages › Téléphone › Wi-Fi* montre le réseau, l'adresse et le signal, coupe ou rallume le Wi-Fi, et
+  le relance d'un appui sans redémarrer le robot.
+- **Prénom** : *Réglages › Écran* en ajoute un au salut de l'accueil, si vous voulez.
 - **Cuisson manuelle**, programmes **Pétrir / Vapeur / Rissoler / Nettoyage**, **Turbo**, **balance**.
   Nettoyage : 1 L d'eau chaude et une goutte de liquide vaisselle, vitesse de 4 à 10, sans chauffe.
   La cuisson manuelle peut aussi **chauffer sans mélanger** : avec une température réglée (120 °C
@@ -243,7 +280,16 @@ distributions pas encore essayées.
   le préchauffage peut être passé (*Passer le préchauffage*) ou coupé (*Réglages › Cuisson*). L'écran
   Programmes montre les programmes choisis, dans votre ordre (▲ ▼, *Réglages › Cuisson › Programmes*).
   Le temps, la température et la vitesse de la cuisson manuelle se tapent aussi au **pavé numérique**
-  (un appui sur la valeur), ramenés dans les bornes de l'écran.
+  (un appui sur la valeur), ramenés dans les bornes de l'écran. Sur le Connect, huit programmes du Smart (mixer,
+  smoothie, œufs, sous-vide, mijoter, fermenter, riz, bouilloire) peuvent s'ajouter, 99 min au plus : *Réglages ›
+  Cuisson › Émulation des programmes du Smart*, coupé par défaut.
+- **Minuteurs de cuisine** : trois au plus en même temps, chacun avec un nom si on veut, le temps restant et la
+  durée demandée.
+- **Assistant IA** (*Réglages › Assistant IA*, coupé par défaut) : chercher à la voix, et faire créer ou modifier
+  une recette par OpenAI ou Mistral quand aucune ne convient, avec vos régimes. Vous mettez votre propre clé API,
+  gardée chiffrée sur le robot, et c'est le fournisseur qui vous facture. Le microphone n'écoute que pendant que
+  l'écran d'enregistrement est ouvert. Une recette IA passe par les mêmes règles de sécurité que les autres, ne
+  lance jamais rien d'elle-même, et chaque étape machine demande une confirmation à l'écran à chaque cuisson.
 - **Hors ligne** : tout fonctionne sans réseau (plus de « serveur injoignable » au démarrage).
 - **Heure toujours juste** : le fuseau horaire est trouvé d'après la connexion Internet et l'heure
   vient du réseau (le robot n'a pas de pile d'horloge). Juste après l'allumage, l'horloge est réglée
@@ -251,11 +297,14 @@ distributions pas encore essayées.
   sur 01:00. Réglable à la main dans Réglages › Langue et heure. L'heure ne s'affiche qu'une fois juste.
 - **Mise en veille**, comme l'appli d'origine : après quelques minutes sans toucher l'écran ni le
   bouton rotatif (de 2 à 30 min, ou jamais, dans Réglages › Écran › Veille de l'écran), un écran noir
-  assombri affiche l'heure, et la température du bol quand il est chaud. Le geste qui réveille ne fait
+  assombri affiche l'heure, la température du bol quand il est chaud, et les minuteurs de cuisine en cours
+  (une ligne chacun, son nom et ce qui lui reste, celui qui finit le premier en haut). Le geste qui réveille ne fait
   rien d'autre. Pendant un long programme (un yaourt dure 8 h), l'écran peut baisser sa luminosité,
   puis passer au noir avec l'étape et le temps restant ; les deux sont coupés par défaut, et une
-  pause, la fin, une alerte, le couvercle ou la balance le rallument. Sur le Connect, l'**extinction
-  totale** (*Réglages › Écran*) coupe aussi l'alimentation de la base moteur et le rétroéclairage quand rien ne tourne ;
+  pause, la fin, une alerte, le couvercle ou la balance le rallument (la balance une fois le poids stable, pas sur un
+  choc ; *Réveil par la balance* coupe ce réveil). Sur le Connect, l'**extinction
+  totale** (*Réglages › Écran*) coupe aussi l'alimentation de la base moteur et le rétroéclairage quand rien ne tourne
+  (un minuteur de cuisine en cours la retient, pour rester à l'écran) ;
   rien ne peut démarrer avant qu'on touche l'écran du robot, pas même depuis un téléphone. Pendant la veille, l'anneau de la molette
   garde sa lumière, la baisse (cinq niveaux, jamais plus forte qu'allumé) ou s'éteint. Sa luminosité
   allumé se règle aussi, et, si le code couleur est coupé, sa couleur allumé et en veille, parmi
@@ -295,6 +344,8 @@ s'arrête si vous les bloquez. Les téléphones (Toque Compagnon) n'utilisent qu
 | Le serveur d'heure d'Android (NTP), puis `connectivitycheck.gstatic.com` et `ip-api.com` en HTTP simple | L'horloge : le robot n'a pas de pile d'horloge et démarre en 2010 ; tant que l'heure est fausse, les adresses en HTTPS sont refusées | Indiquer à Android un serveur d'heure que vous autorisez : `adb shell settings put global ntp_server <votre box>`, puis redémarrer le robot |
 | Votre serveur Mealie, si vous en avez réglé un | Recettes Mealie | Pas de recettes Mealie |
 | Votre serveur Tandoor, si vous en avez réglé un | Recettes Tandoor | Pas de recettes Tandoor |
+| Votre serveur MQTT, si vous l'avez activé | État du robot pour Home Assistant | Rien n'est publié |
+| `api.openai.com`, `api.mistral.ai`, seulement avec l'assistant IA activé et votre propre clé | Recherche vocale, recettes IA et leurs images, rangement de la liste de courses | Pas d'assistant IA |
 
 ## Sécurité : ce qui change par rapport à l'appli d'origine
 
@@ -414,13 +465,17 @@ déjà enregistrés pour git).
   protocole, programmes, captures), @Tidusneo24150 (Camybrith Cooking : plages de température et
   modes des recettes du Smart, relecture sur un vrai Smart), @pierrearnou (couleurs d'accent,
   interrupteurs), @oscarsanchezdm (langue des recettes, thème clair), @phanex (ukrainien, recherche
-  dans tous les alphabets, stabilité de la balance, historique des pesées, boutons des étapes, molette dans la liste des recettes, barre compacte), @McSoda (essais sur robot
+  dans tous les alphabets, stabilité de la balance, historique des pesées, boutons des étapes, molette dans la liste des recettes, barre compacte, programmes du Smart sur le Connect), @McSoda (essais sur robot
   et corrections, chien de garde de la boucle moteur), @julienperrault et @flexbox (scripts
-  d'installation macOS, correctifs série mtkclient et flash depuis TWRP ; ADB par Wi-Fi par @julienperrault),
-  @thomasbonr (préchauffage de la vapeur), @captn3m0du74 (température du bol pendant le préchauffage),
+  d'installation macOS, correctifs série mtkclient et flash depuis TWRP ; ADB par Wi-Fi et enregistrement plus sûr des recettes perso par @julienperrault),
+  @thomasbonr (préchauffage de la vapeur, nouvel essai de synchro, réveil au poids stable), @captn3m0du74 (température du bol pendant le préchauffage),
   @Jhacarreiro (envoi de recette sans surveillance, traduction portugaise), @dadoux63 (pas de la durée, pavé numérique), @jer602160 (photo de
-  recette en grand), @djspoko (ordre des programmes), @ltorrecilla (thèmes), @pippo73 (traduction
-  italienne, Tandoor, arrêt de la boucle moteur), @niklasbeinghaus (bol depuis le téléphone, pesées Mealie en
+  recette en grand, photo et notes depuis le téléphone), @djspoko (ordre des programmes), @ltorrecilla (thèmes), @pippo73 (traduction
+  italienne, Tandoor, arrêt de la boucle moteur), @26tajeen (Smart C1 : guide de root, profil, contrôle des commandes ; Home Assistant par MQTT,
+  écran Wi-Fi, auteurs, portions dans les étapes),
+  @relecand (assistant IA, nom des minuteurs, minuteurs en veille, planning de la semaine et liste de courses), @plfort (recettes du Smart et des membres sur le
+  Connect), @grzesiczek1 (étapes Lidl nettoyées, polonais, installation Linux, nombreuses corrections de la cuisson guidée),
+  @SevenUp666 (plusieurs sources à la fois), @sebastianipe (essais du Smart C1), @niklasbeinghaus (bol depuis le téléphone, pesées Mealie en
   allemand et en anglais), @spocky (idées : heure de fin, tare au couvercle), et
   tous ceux qui ont testé leur robot et signalé des bugs.
 

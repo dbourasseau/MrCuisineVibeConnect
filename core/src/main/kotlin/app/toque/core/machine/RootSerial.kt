@@ -196,14 +196,46 @@ class RootSerialTransport(
 ) : Transport {
     companion object {
         const val SMART_DEVICE = "/dev/ttyMT1"
+        const val SMART_R818_DEVICE = "/dev/ttyS2"
         const val SMART_BAUD = 9600
         const val SMART_VENDOR = "com.tecpal.device.mc30"
         const val SMART_FACTORY_APP = "com.tecpal.testapp.mc30"
 
-        /** Liaison du Monsieur Cuisine Smart. */
+        /** Liaison du Monsieur Cuisine Smart (A1 MediaTek). */
         fun forSmart(device: String = SMART_DEVICE, vendorPackage: String? = SMART_VENDOR) = RootSerialTransport(
             device, SMART_BAUD, vendorPackage, listOf(SMART_FACTORY_APP), SmartCodec(),
         )
+
+        /** Liaison du Monsieur Cuisine Smart C1 (Allwinner R818). */
+        fun forSmartR818(device: String = SMART_R818_DEVICE, vendorPackage: String? = SMART_VENDOR) = RootSerialTransport(
+            device, SMART_BAUD, vendorPackage, listOf(SMART_FACTORY_APP), SmartCodec(sendConstantTemperature = true),
+        )
+
+        /**
+         * Attend la fin du pont, le temps qu'il émette ses 3 trames STOP espacées de 200 ms (~650 ms), même si le fil est
+         * interrompu, puis le coupe de force s'il tourne encore : c'est ce qui débloque une écriture coincée.
+         */
+        internal fun endBridge(p: Process, maxMs: Long = 900) {
+            val deadline = System.nanoTime() + maxMs * 1_000_000
+            var interrupted = false
+            while (running(p) && System.nanoTime() < deadline) {
+                try {
+                    Thread.sleep(50)
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
+            }
+            if (running(p)) p.destroy()
+            if (interrupted) Thread.currentThread().interrupt()
+        }
+
+        /** `Process.isAlive` n'existe pas sur Android 6 (Connect) : NoSuchMethodError. `exitValue`, si. */
+        private fun running(p: Process): Boolean = try {
+            p.exitValue()
+            false
+        } catch (_: IllegalThreadStateException) {
+            true
+        }
     }
 
     override val name: String get() = tr("Base moteur (%s)", device)
@@ -274,10 +306,6 @@ class RootSerialTransport(
             p.outputStream.close()
         } catch (_: IOException) {
         }
-        try {
-            Thread.sleep(150)
-        } catch (_: InterruptedException) {
-        }
-        p.destroy()
+        endBridge(p)
     }
 }

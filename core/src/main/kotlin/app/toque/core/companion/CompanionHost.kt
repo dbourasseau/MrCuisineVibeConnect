@@ -47,7 +47,7 @@ enum class CatalogFilter(val key: String) {
     /** Les pastilles du robot (RecipeChip) : « Mes recettes », « Communauté » (toqueapp.org), « 30 min max », une catégorie. */
     USER("user"), COMMUNITY("community"), QUICK("quick"), CATEGORY("category"),
     /** Recettes d'un serveur Mealie (un téléphone plus ancien ignore cette pastille). */
-    MEALIE("mealie");
+    MEALIE("mealie"), IMPORTED("imported"), LIDL_COMMUNITY("lidl_community");
 
     companion object {
         fun of(key: String?): CatalogFilter? = if (key.isNullOrEmpty()) ALL else values().firstOrNull { it.key == key }
@@ -238,6 +238,28 @@ interface CompanionHost {
      */
     fun storedRecipe(id: String): Recipe? = null
 
+    /** L'hôte met la photo d'une recette perso reçue du téléphone ([writePhoto]) : route `POST /api/recipes/{id}/image`. */
+    val writesPhotos: Boolean get() = false
+
+    /**
+     * Enregistre [bytes] (déjà décodés, au plus [CompanionApi.MAX_IMAGE_BYTES], [contentType] l'un de
+     * [CompanionApi.IMAGE_TYPES]) comme photo de la recette perso [id] (déjà vérifiée : perso, pas en cours de
+     * cuisson). L'hôte contrôle que c'est bien une image, la réduit (le robot a peu de mémoire) et remplace la
+     * photo précédente. Null : fait ; sinon l'erreur à rendre. Hors du fil principal, sauf ce qui touche l'interface.
+     */
+    fun writePhoto(id: String, bytes: ByteArray, contentType: String): EditError? =
+        EditError(409, "unsupported", tr("Le robot n'enregistre pas les photos du téléphone"))
+
+    /** L'hôte enregistre les notes d'une recette perso reçues du téléphone ([writeNotes]) : route `POST /api/recipes/{id}/notes`. */
+    val writesNotes: Boolean get() = false
+
+    /**
+     * Remplace les notes de la recette perso [id] (déjà vérifiée) par [notes] : texte simple, déjà nettoyé et
+     * borné par [RecipeNotes] ; vide : les efface. Null : fait ; sinon l'erreur à rendre.
+     */
+    fun writeNotes(id: String, notes: String): EditError? =
+        EditError(409, "unsupported", tr("Le robot n'enregistre pas les notes du téléphone"))
+
     /**
      * Sur le fil principal, d'un bloc : lire la recette [id] telle qu'enregistrée (null si absente),
      * savoir si elle est ouverte dans l'éditeur de recettes du robot, appeler [decide] avec les deux,
@@ -382,7 +404,7 @@ object CatalogSearch {
         val from = query.offset.coerceIn(0, list.size)
         val items = list.subList(from, minOf(list.size, from + query.limit.coerceAtLeast(0))).map { e ->
             RecipeSummary(e.id, e.title, e.category, e.totalMinutes, e.favorite, e.source == app.toque.core.recipes.RecipeSource.USER,
-                e.image.isNotBlank(), e.machineSteps, e.rating)
+                e.image.isNotBlank(), e.machineSteps, e.rating, e.author, e.isVegetarian)
         }
         val filters = if (query.offset == 0) RecipeChip.list(index, chip).map { CatalogChipWire.of(it) } else null
         return CatalogPageWire(list.size, from, items, filters)

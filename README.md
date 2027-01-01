@@ -19,10 +19,10 @@ it going.
 
 | Robot | Label under the robot | Status | How to install |
 |---|---|---|---|
-| Monsieur Cuisine **Connect** | SKMC 1200 (A1, B2, C3, D4, E5) | Supported | [AI agent](AGENTS.md) or [install guide](docs/INSTALLATION.md), then `Toque-x.y.z.apk`. Every D4 and E5 and some C3 have the board of the SKMC 1100 A1 (`spm188a`): same extra step as the next line; the install script reads the board and says which one it sees ([#115](https://github.com/Wuki60/MrCuisineVibeConnect/issues/115)) |
+| Monsieur Cuisine **Connect** | SKMC 1200 (A1, B2, C3, D4, E5, F6) | Supported | [AI agent](AGENTS.md) or [install guide](docs/INSTALLATION.md), then `Toque-x.y.z.apk`. The label does not tell the board: every D4, E5 and F6 seen so far and some B2 and C3 have the one of the SKMC 1100 A1 (`spm188a`), with the same extra step as the next line; the install script reads the board and says which one it sees ([#115](https://github.com/Wuki60/MrCuisineVibeConnect/issues/115), [#183](https://github.com/Wuki60/MrCuisineVibeConnect/issues/183)). F6: installed by several owners ([#166](https://github.com/Wuki60/MrCuisineVibeConnect/issues/166)) |
 | Monsieur Cuisine **Connect** | SKMC 1100 A1 | Supported | Same, with one more step, `own-twrp`: TWRP rebuilt around the robot's own kernel ([#10](https://github.com/Wuki60/MrCuisineVibeConnect/issues/10)) |
 | Monsieur Cuisine **Smart** | SKMS 1200 (A1, MediaTek board, Android 8.1) | **In test**: tested by Smart owners, reports in [#59](https://github.com/Wuki60/MrCuisineVibeConnect/issues/59) | [Smart guide](docs/SMART.en.md), then `Toque-smart-x.y.z.apk` |
-| Monsieur Cuisine **Smart** | SKMS 1200 C1 (Allwinner board, Android 10) | **Not supported yet** | Other hardware: the Smart guide does not apply to it ([#59](https://github.com/Wuki60/MrCuisineVibeConnect/issues/59)) |
+| Monsieur Cuisine **Smart** | SKMS 1200 C1 (Allwinner R818, Android 10) | **In test**: rooted and tested on real C1 units, firmware V2.6.5 and V2.7.6 ([#59](https://github.com/Wuki60/MrCuisineVibeConnect/issues/59)) | [C1 guide](docs/SMART-C1-ROOT.en.md) (the robot's screen has to be opened), then `Toque-smart-x.y.z.apk` |
 
 Each [release](https://github.com/Wuki60/MrCuisineVibeConnect/releases/latest) has two APKs built from
 the same code: **`Toque-x.y.z.apk` for the Connect** and **`Toque-smart-x.y.z.apk` for the Smart**
@@ -90,7 +90,10 @@ home automation).
 
 **Home Assistant**: [Toque Companion for Home Assistant](https://github.com/gornog/toque-companion-homeassistant)
 by @gornog (in HACS) shows the robot's state in Home Assistant through the same pairing, with only
-Pause, Stop and Tare, or none in its *sensor only* mode. For such a client, pair it read-only.
+Pause, Stop and Tare, or none in its *sensor only* mode. For such a client, pair it read-only. Already running
+an MQTT broker? *Settings › Phone › Home Assistant* publishes the robot's state and the current recipe there (off by
+default), and Home Assistant creates the sensors by itself. Toque listens to nothing on MQTT, so nothing can control
+the robot that way. The connection is not encrypted: keep it inside your network.
 
 ## Install with an AI agent (Connect)
 
@@ -126,7 +129,7 @@ two steps that need MediaTek download mode, and TWRP writes the rest.
 2. Get a **USB-A ↔ USB-A** cable; on a Mac with only USB-C ports, add a **USB-C → USB-A adapter**.
 3. From the repository folder, run the steps in order, each when the previous one says so:
    `bash tools/setup/toque-setup.sh prepare`, then `backup`, `flash-twrp` (on an SKMC 1100 A1,
-   SKMC 1200 D4 or E5, `own-twrp` first), `root`, `flash-root`, `android`, `install`, and optionally `wifi`.
+   SKMC 1200 D4, E5 or F6, `own-twrp` first), `root`, `flash-root`, `android`, `install`, and optionally `wifi`.
    `bash tools/setup/toque-setup.sh status` shows where you are.
 4. **Keep a copy of `~/Toque/backup/`** (USB stick or cloud): it is your way back.
 
@@ -186,6 +189,20 @@ distributions not tested yet.
   (Cyrillic, Polish…), and the list shows every recipe.
   Search by ingredients (e.g. "chicken, curry"), filters, favorites. **Recent** (last cooked first)
   and **Frequent** (most cooked first) lists, also one tap away under the home search bar.
+- **Week plan and shopping list**: the calendar button of a recipe puts it on a day, for the number
+  of people you want; the plan shows the week in seven columns (several recipes a day, a long press
+  to move or remove one; a removed recipe takes its ingredients off the shopping list) and today's
+  recipe shows on the home screen. One button puts the week's
+  ingredients on the shopping list, one line per product to buy however the recipes spell it
+  ("3 onions", "750 ml stock", "20 g + 1 tbsp butter"), with the recipes that need it; tap water and
+  cake tins stay off the list. Tick items on the robot, add your own, and a **QR code** takes what
+  is left to buy to your phone, with no app and no network: pasted into a note, it becomes a
+  checklist (the robot shows the steps for iPhone and Android). With the AI assistant on, one more
+  button **tidies the list**: only the names of the lines go to your provider (no amounts, no recipe
+  titles), which sorts them by shop section and suggests the lines that are one article ("olive oil"
+  and "extra virgin olive oil" are added up, egg yolks stay next to the eggs). You untick what should
+  stay apart, a merged line can be split again, and the robot remembers both for the next lists.
+  Nothing there starts cooking.
 - **Guided cooking**: each step starts with one tap, the next step shows up by itself, built-in
   weighing, resume after a power cut. Settings that follow each other with nothing to do in
   between (rinsing, blending at several speeds…) start together with a single tap: the blade goes
@@ -202,23 +219,41 @@ distributions not tested yet.
   quantity changes it (1000 g of water → 800 g); the weighings and mentions in the steps that use
   it follow in proportion (numeric keypad, fractions included). Favourites, notes and adjusted quantities follow the recipe when a sync
   replaces it with the same recipe from the other source (site or stock app).
-- **For more or fewer people**: − / + above the ingredients, from half to double the recipe. Every
-  weighed or measured quantity follows (list, weighings, "500 g of water" in the steps), rounded the
-  way you would write it by hand, with the same rounding everywhere; eggs and spoons are rounded to
-  the half. Times, speeds and temperatures stay those of the tested recipe, with a reminder to keep
+- **For more or fewer people**: − / + above the ingredients, from half to double the recipe (down
+  to a quarter, at least 3, when it makes more than 6: muffins, biscuits). Everything weighed, measured or
+  counted follows, in the list, the weighings and the text of the steps ("500 g of water", "2-3 eggs", "1 tbsp
+  oil"), rounded the way you would write it by hand, with the same rounding everywhere; eggs and spoons are
+  rounded to the half. Times, speeds and temperatures stay those of the tested recipe, with a reminder to keep
   an eye on the cooking, and a warning when the bowl may be too full (2.5 L of liquid at most).
 - **My recipes**: write your own (title, people, time, one line per ingredient, steps with their
   robot setting and weighing, chosen with the same safety limits as manual cooking), or make **your
   version** of a Lidl recipe with the pencil. Syncs never touch them. *Settings › Recipes › My recipes* exports
   them to, or imports them from, `Download/toque-mes-recettes.json` (to back them up or pass them to
   another robot).
+- **Lidl catalogues**. Under *Settings › Recipes › Lidl*, two options extend the official catalogue.
+  Both are off by default. On the Connect, *Include Monsieur Cuisine Smart recipes* adds compatible
+  Smart recipes. On either robot, *Include member recipes* adds contributions from members of
+  monsieur-cuisine.com for the selected catalogues. Turn on both options and sync to get Smart
+  member recipes on the Connect. Turning an option off hides the affected recipes and removes
+  them on the next successful sync.
+- **Filter by source**. In *Recipes › Source*, *Community* means toqueapp.org. When Lidl member
+  recipes are present, choose *Lidl community* to see them or *Official Lidl recipes* to see the
+  other Lidl recipes. Tick several at once if you like. Below them come the **authors** of more than one
+  recipe; an author can also be found by searching, and the list can be sorted by author. A **Vegetarian** chip
+  appears when recipes carry that label. Everything combines with search, favourites, duration and categories.
 - **Recipes from other languages** (option in *Settings › Recipes › Lidl*): the recipes that don't
   exist in your language are added from English, French, German, Spanish…, each one only once, with
   its language on the thumbnail, and their categories take the names of your language. The language
   of the Lidl catalogue can also be chosen (for example Spanish recipes with a Catalan interface).
 - **Sounds**: a bell rings when the weight to add is reached (sound to choose in *Settings*), and a
   loud tune plays when the recipe's last program ends. A setting you confirmed ("I checked this
-  setting") is remembered for the next time you cook the recipe.
+  setting") is remembered for the next time you cook the recipe; *Settings › Cooking and scale* can stop asking for
+  imported recipes (always asked for an AI recipe or a setting typed on a phone).
+- **Forgotten step**: while cooking, "Next" asks first when the step has not run or nothing has been weighed (turn it
+  off in *Settings › Cooking and scale*).
+- **Wi-Fi**: *Settings › Phone › Wi-Fi* shows the network, address and signal, turns Wi-Fi off or on, and restarts it
+  with one tap without rebooting the robot.
+- **First name**: *Settings › Screen* adds one to the greeting on the home screen, if you like.
 - **Manual cooking**, **Knead / Steam / Sauté / Cleaning** programs, **Turbo**, **scale**. Cleaning:
   1 L of hot water and a drop of washing-up liquid, speed rising from 4 to 10, no heat. Manual
   cooking can also **heat without stirring**: with a temperature set (120 °C at most), the speed
@@ -231,7 +266,15 @@ distributions not tested yet.
   preheat can be skipped (*Skip preheat*) or turned off (*Settings › Cooking*). The Programs screen
   shows the programs you choose, in your order (▲ ▼, *Settings › Cooking › Programs*). Manual
   cooking's time, temperature and speed can also be typed on a **keypad** (tap the value), brought
-  within the screen's bounds.
+  within the screen's bounds. On the Connect, eight of the Smart's programs (blend, smoothie, eggs, sous vide,
+  slow cook, ferment, rice, kettle) can be added, 99 min at most: *Settings › Cooking › Emulate Smart
+  programs*, off by default.
+- **Kitchen timers**: up to three at once, each with an optional name, its time left and the time it was set to.
+- **AI assistant** (*Settings › AI assistant*, off by default): search by voice, and have a recipe created or
+  changed by OpenAI or Mistral when none fits, with your diets. You bring your own API key, kept encrypted on the
+  robot, and the provider bills you. The microphone only listens while the recording screen is open. An AI recipe
+  goes through the same safety rules as any other, never starts anything by itself, and each machine step asks for
+  a confirmation on the screen at every cooking.
 - **Offline**: everything works without a network (no more "server unreachable" at startup).
 - **Always the right time**: the time zone comes from the Internet connection and the time from
   the network (the robot has no clock battery). Right after power-on, the clock is set from the
@@ -239,11 +282,12 @@ distributions not tested yet.
   be set by hand in *Settings › Language and time*. The clock only shows once it is right.
 - **Standby**, like the stock app: after a few minutes without a touch or a turn of the knob
   (2 to 30 min, or never, in *Settings › Screen › Screen standby*), a dimmed black screen shows the
-  time, and the bowl temperature when it is hot. The gesture that wakes the screen does nothing else.
+  time, the bowl temperature when it is hot, and the kitchen timers still running (one line each, with
+  its name and time left, the first to end on top). The gesture that wakes the screen does nothing else.
   During a long program (a yogurt lasts 8 h), the screen can dim, then go black with the step and
   its time left; both are off by default, and a pause, the end, an alert, the lid or the scale light
-  it again. On the Connect, **deep sleep** (*Settings › Screen*) also cuts the motor base's power and the backlight while
-  nothing runs; nothing can start until the robot's screen is touched, not even from a phone. During standby, the knob ring keeps its light, dims it (five
+  it again (the scale once the weight has settled, not on a knock; *Wake on scale* turns that off). On the Connect, **deep sleep** (*Settings › Screen*) also cuts the motor base's power and the backlight while
+  nothing runs (a kitchen timer still running holds it back, so that it stays on screen); nothing can start until the robot's screen is touched, not even from a phone. During standby, the knob ring keeps its light, dims it (five
   levels, never brighter than when on) or turns off. Its brightness when on can be set too, and, with
   the colour code switched off, its colour when on and during standby, among those its red, green and
   white LEDs can make (*Settings › Knob and sounds › Knob light*).
@@ -281,6 +325,8 @@ if you block them. The phones (Toque Compagnon) only use the local network: port
 | Android's time server (NTP), then `connectivitycheck.gstatic.com` and `ip-api.com` over plain HTTP | The clock: the robot has no clock battery and starts in 2010; until the clock is right, HTTPS addresses are refused | Point Android to a time server you allow: `adb shell settings put global ntp_server <your router>`, then restart the robot |
 | Your Mealie server, if you set one | Mealie recipes | No Mealie recipes |
 | Your Tandoor server, if you set one | Tandoor recipes | No Tandoor recipes |
+| Your MQTT broker, if you turned it on | The robot's state for Home Assistant | Nothing is published |
+| `api.openai.com`, `api.mistral.ai`, only with the AI assistant on and your own key | Voice search, AI recipes and their pictures, tidying the shopping list | No AI assistant |
 
 ## Safety: what changes compared to the stock app
 
@@ -398,12 +444,14 @@ already stored for git).
   @meuca1 (Catalan), @Flav974 (Smart port: protocol, programs, captures), @Tidusneo24150 (Camybrith
   Cooking: Smart temperature ranges and recipe modes, review on a real Smart), @pierrearnou (accent
   colours, switches), @oscarsanchezdm (recipe language, light theme), @phanex (Ukrainian, search in
-  any alphabet, scale stability, weighing history, step buttons, knob in the recipe list, compact bar), @McSoda (robot tests and fixes, motor loop
+  any alphabet, scale stability, weighing history, step buttons, knob in the recipe list, compact bar, Smart programs on the Connect), @McSoda (robot tests and fixes, motor loop
   watchdog), @julienperrault and @flexbox (macOS install scripts, mtkclient serial fixes and TWRP
-  flasher; ADB over Wi-Fi by @julienperrault), @thomasbonr (steam preheat), @captn3m0du74 (bowl
+  flasher; ADB over Wi-Fi and safer saving of own recipes by @julienperrault), @thomasbonr (steam preheat, sync retry, wake on a settled weight), @captn3m0du74 (bowl
   temperature during the preheat), @Jhacarreiro (unattended recipe send, Portuguese translation), @dadoux63 (time steps, keypad),
-  @jer602160 (full-screen recipe photo), @djspoko (program order), @ltorrecilla (named themes), @pippo73 (Italian translation, Tandoor, motor loop shutdown),
-  @niklasbeinghaus (bowl from the phone, Mealie weighings in German and English), @spocky (ideas: end
+  @jer602160 (full-screen recipe photo, photo and notes from the phone), @djspoko (program order), @ltorrecilla (named themes), @pippo73 (Italian translation, Tandoor, motor loop shutdown),
+  @26tajeen (Smart C1: root guide, profile, command checks; Home Assistant over MQTT, Wi-Fi screen, authors,
+  servings in the steps), @relecand (AI assistant, timer names, timers in standby, week plan and shopping list), @plfort (Smart and member recipes on the Connect), @grzesiczek1 (clean Lidl steps, Polish, Linux
+  install, many fixes to guided cooking), @SevenUp666 (several sources at once), @sebastianipe (Smart C1 tests), @niklasbeinghaus (bowl from the phone, Mealie weighings in German and English), @spocky (ideas: end
   time, lid tare), and everyone who tested their robot and reported bugs.
 
 MIT License. This repository contains no Lidl recipes, images or code: each robot downloads the

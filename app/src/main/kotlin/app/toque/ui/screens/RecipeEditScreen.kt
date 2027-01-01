@@ -1,6 +1,9 @@
 package app.toque.ui.screens
 
 import app.toque.core.robot.RobotProfiles
+import app.toque.ai.AiImages
+import app.toque.ai.AiSettings
+import app.toque.core.ai.AiRecipes
 import android.content.Context
 import android.text.Editable
 import android.text.InputType
@@ -140,7 +143,13 @@ private object Edit {
  * ligne chacun, « 500 g de farine ») et étapes, chacune avec son réglage du robot et sa pesée si
  * besoin. Les réglages passent par les mêmes limites de sécurité que la cuisson manuelle.
  */
-class RecipeEditScreen(a: MainActivity, private val start: Recipe, private val isNew: Boolean) : Screen(a) {
+class RecipeEditScreen(
+    a: MainActivity,
+    private val start: Recipe,
+    private val isNew: Boolean,
+    /** Une proposition IA qui prend la place de la recette enregistrée sous cet identifiant. */
+    private val replaces: Boolean = false,
+) : Screen(a) {
     companion object {
         /** Durée du message « Ingrédient supprimé · Rétablir ». */
         const val UNDO_MS = 6000L
@@ -161,10 +170,10 @@ class RecipeEditScreen(a: MainActivity, private val start: Recipe, private val i
         opened[this] = true
     }
 
-    override val title = if (isNew) tr("Nouvelle recette") else tr("Modifier la recette")
+    override val title = if (isNew) tr("Nouvelle recette") else if (replaces) tr("Remplacer la recette") else tr("Modifier la recette")
     private var draft = start
     /** Une copie d'une recette Lidl est déjà une nouveauté à enregistrer. */
-    private var dirty = isNew && start.title.isNotBlank()
+    private var dirty = (isNew || replaces) && start.title.isNotBlank()
     private val metaBox by lazy { Ui.vertical(c) }
     private val ingredientsBox by lazy { Ui.vertical(c) }
     private val stepsBox by lazy { Ui.vertical(c) }
@@ -187,6 +196,8 @@ class RecipeEditScreen(a: MainActivity, private val start: Recipe, private val i
         // ---- gauche : la recette et ses ingrédients
         val left = Ui.vertical(c)
         val form = Ui.vertical(c)
+        if (draft.aiAssisted) form.addView(Ui.text(c, tr("Générée par IA") + " · " + tr("Vérifiez la recette IA"),
+            18f, Ui.WARN, Ui.MEDIUM), Ui.lp(b = 8))
         form.addView(Edit.label(c, tr("Titre")))
         val titleInput = Edit.field(c, draft.title, tr("Ex. : Soupe de potiron"))
         Edit.onChange(titleInput) { t -> if (t != draft.title) { draft = draft.copy(title = t); dirty = true } }
@@ -507,11 +518,27 @@ class RecipeEditScreen(a: MainActivity, private val start: Recipe, private val i
     private fun save() {
         a.hideKeyboard()
         val r = draft.copy(title = draft.title.trim().replace(Regex("\\s+"), " "))
+        if (r.aiAssisted) {
+            AiRecipes.problem(r)?.let { a.toast(it, Ui.WARN); return }
+            a.confirm(tr("Vérifier la recette IA"),
+                tr("Vérifiez les ingrédients, les quantités, le remplissage du bol et chaque réglage. Chaque étape machine demandera un départ manuel."),
+                tr("Enregistrer"), icon = Icon.Kind.CHECK) { saveChecked(AiRecipes.reviewedDraft(r)) }
+            return
+        }
         // Les limites de l'éditeur (communes avec le téléphone) ; ce qui n'a pas changé n'est pas rejugé.
         RecipeRules.check(r, start)?.let { a.toast(it.message, Ui.WARN); return }
+        saveChecked(r)
+    }
+
+    private fun saveChecked(edited: Recipe) {
+        // Image IA arrivée pendant l'édition (la demande court en arrière-plan) : elle n'est pas perdue.
+        val storedImage = if (edited.aiAssisted && edited.image.isBlank()) a.app.recipes.get(edited.id)?.image.orEmpty() else ""
+        val r = if (storedImage.isNotBlank()) edited.copy(image = storedImage) else edited
         // Le nombre de personnes vient d'être choisi ici : la fiche s'ouvre à ce nombre.
         val adj = a.app.recipes.adjustmentsOf(r.id)
-        if (adj.servings != 0) a.app.recipes.setAdjustments(r.id, adj.copy(servings = 0))
+        // Une proposition qui remplace la recette : les quantités et réglages retouchés valaient pour l'ancienne version, seule la note reste.
+        if (replaces) { if (adj != RecipeAdjustments(note = adj.note)) a.app.recipes.setAdjustments(r.id, RecipeAdjustments(note = adj.note)) }
+        else if (adj.servings != 0) a.app.recipes.setAdjustments(r.id, adj.copy(servings = 0))
         a.app.recipes.saveUser(r)
         dirty = false
         a.toast(tr("Recette enregistrée dans Mes recettes"), Ui.OK)
@@ -521,7 +548,14 @@ class RecipeEditScreen(a: MainActivity, private val start: Recipe, private val i
         val page = a.current as? RecipeScreen
         if (page != null && page.recipe.id == r.id) a.replace(RecipeScreen(a, saved)) else a.push(RecipeScreen(a, saved))
         // Compte toqueapp.org relié : mise à jour en ligne, ou proposer de la publier.
-        SitePublish.afterSave(a, saved)
+        if (!saved.aiAssisted) SitePublish.afterSave(a, saved)
+        // Nouvelle recette IA : son image, proposée ou créée d'office selon le réglage (demande payante).
+        else if (isNew && saved.image.isBlank() && AiImages.possible(a, saved)) when (AiSettings(c).images) {
+            AiSettings.IMAGE_ALWAYS -> AiImages.generate(a, saved)
+            AiSettings.IMAGE_ASK -> a.confirm(tr("Créer une image de la recette ?"),
+                tr("Le titre et les ingrédients de la recette seront envoyés à %s. Des frais API s'appliquent.", AiSettings(c).imageProvider.label),
+                tr("Créer l'image"), no = tr("Pas cette fois"), icon = Icon.Kind.BOLT) { AiImages.generate(a, saved) }
+        }
     }
 
     private fun delete() {
@@ -752,9 +786,18 @@ class StepEditScreen(
         renderSetting()
     }
 
+    /** Nom de ce qu'on pèse, qui ne se modifie pas ici : gardé, sauf si le texte ne parle plus de lui. */
+    private fun weighLabel(): String {
+        val label = start.weigh?.label.orEmpty()
+        if (label.isEmpty()) return label
+        // En mot entier : « ail » n'est pas dans « détailler ».
+        val word = Regex("(?<!\\p{L})" + Regex.escape(label) + "(?!\\p{L})", RegexOption.IGNORE_CASE)
+        return if (word.containsMatchIn(start.text) && !word.containsMatchIn(text)) "" else label
+    }
+
     private fun result(): Step {
         val g = grams.coerceIn(0, RecipeAdjustments.MAX_GRAMS)
-        return Step(text.trim(), machine, if (g > 0) Weigh("", g) else null, needsReview = false)
+        return Step(text.trim(), machine, if (g > 0) Weigh(weighLabel(), g) else null, needsReview = false)
     }
 
     private fun done() {

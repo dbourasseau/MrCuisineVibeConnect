@@ -165,10 +165,112 @@ class ChipSelectionTest {
         assertEquals(emptyList<String>(), s.tap(RecipeChip.category("Soupes")).select(both, "").map { it.entry.id })
     }
 
+    /** Fenêtre « Source » du robot : plusieurs origines à la fois, une seule reste comme avant (#190). */
+    @Test fun severalOriginsAtOnce() {
+        val all = SearchIndex(recipes + listOf(
+            Recipe(id = "toqueapp-7", title = "Tiramisu du voisin", category = "Desserts", totalMinutes = 20, source = RecipeSource.COMMUNITY),
+            Recipe(id = "mealie-1", title = "Gâteau Mealie", category = "Desserts", totalMinutes = 50, source = RecipeSource.MEALIE),
+            Recipe(id = "web-9", title = "Crumble d'un membre", category = "Desserts", totalMinutes = 30, source = RecipeSource.LIDL_COMMUNITY)))
+        fun shown(s: ChipSelection, q: String = "") = s.select(all, q).map { it.entry.id }.toSet()
+        val lidl = recipes.filter { it.source == RecipeSource.IMPORTED }.map { it.id }.toSet()
+        // Lidl et Communauté : les deux à la fois, dans l'ordre fixe des pastilles.
+        var s = ChipSelection().toggleOrigin(RecipeChip.IMPORTED).toggleOrigin(RecipeChip.COMMUNITY)
+        assertEquals(listOf(RecipeChip.COMMUNITY, RecipeChip.IMPORTED), s.origins.toList())
+        assertEquals(listOf(RecipeChip.COMMUNITY, RecipeChip.IMPORTED), ChipSelection().toggleOrigin(RecipeChip.COMMUNITY).toggleOrigin(RecipeChip.IMPORTED).origins.toList())
+        assertEquals(lidl + "toqueapp-7", shown(s))
+        assertTrue(s.isOn(RecipeChip.IMPORTED) && s.isOn(RecipeChip.COMMUNITY))
+        assertFalse(s.isOn(RecipeChip.MEALIE) || s.isAll)
+        assertEquals(null, s.origin)
+        assertTrue(s.hasFilters)
+        assertEquals(RecipeFilter(sources = setOf(RecipeSource.COMMUNITY, RecipeSource.IMPORTED)), s.filter)
+        // Avec catégorie, favoris, « 30 min max » et texte, comme une seule origine.
+        assertEquals(setOf("toqueapp-7", "3", "5", "9"), shown(s.tap(desserts).tap(RecipeChip.QUICK)))
+        assertEquals(setOf("toqueapp-7"), shown(s, "tiramisu"))
+        // Une origine qu'on éteint : les autres restent ; la dernière éteinte : toutes les recettes.
+        s = s.toggleOrigin(RecipeChip.IMPORTED)
+        assertEquals(ChipSelection(community = true), s)
+        assertEquals(RecipeFilter(source = RecipeSource.COMMUNITY), s.filter)
+        assertTrue(s.toggleOrigin(RecipeChip.COMMUNITY).isAll)
+        // Trois origines, puis « Toutes » (withOrigin(null)) les éteint toutes et garde la catégorie.
+        val three = ChipSelection(category = "Desserts").toggleOrigin(RecipeChip.MEALIE).toggleOrigin(RecipeChip.LIDL_COMMUNITY).toggleOrigin(RecipeChip.USER)
+        assertEquals(setOf("mealie-1", "web-9", "perso-tarte"), shown(three))
+        assertEquals(ChipSelection(category = "Desserts"), three.withOrigin(null))
+        // Une seule origine choisie (fenêtre ou pastille) remplace toutes les autres, comme avant.
+        assertEquals(ChipSelection(category = "Desserts", mealie = true), three.withOrigin(RecipeChip.MEALIE))
+        assertEquals(ChipSelection(category = "Desserts", tandoor = true), three.tap(RecipeChip.TANDOOR))
+        assertEquals(ChipSelection(category = "Desserts"), ChipSelection(category = "Desserts", mealie = true).tap(RecipeChip.MEALIE))
+        // Depuis une vue par les cuissons, comme une pastille : la vue part.
+        assertEquals(ChipSelection(user = true), ChipSelection.of(RecipeChip.RECENT).toggleOrigin(RecipeChip.USER))
+        // Un filtre sans origine ou avec une seule ne change pas (téléphone, raccourcis).
+        assertEquals(RecipeFilter(category = "Desserts", source = RecipeSource.MEALIE), three.withOrigin(RecipeChip.MEALIE).filter)
+    }
+
+    /** Les origines offertes par la fenêtre : celles du catalogue dans l'ordre des pastilles, Lidl dès qu'une autre existe. */
+    @Test fun sourceChoicesOfferLidl() {
+        val lidlAndMine = SearchIndex(recipes)
+        assertEquals(listOf(RecipeChip.USER, RecipeChip.IMPORTED), ChipSelection().sourceChoices(lidlAndMine))
+        val withMealie = SearchIndex(recipes + Recipe(id = "mealie-1", title = "Gâteau Mealie", source = RecipeSource.MEALIE))
+        assertEquals(listOf(RecipeChip.USER, RecipeChip.IMPORTED, RecipeChip.MEALIE), ChipSelection().sourceChoices(withMealie))
+        // Même ordre que les pastilles de la 0.16.1, Lidl à sa place.
+        assertEquals(RecipeChip.list(withMealie).filter { it in ChipSelection.ORIGINS },
+            ChipSelection().sourceChoices(withMealie).filter { it != RecipeChip.IMPORTED })
+        // Allumée sans recette (elles viennent de partir) : reste offerte, pour l'éteindre.
+        assertEquals(listOf(RecipeChip.USER, RecipeChip.IMPORTED, RecipeChip.TANDOOR), ChipSelection(tandoor = true).sourceChoices(lidlAndMine))
+        // Une seule origine autre que Lidl : offerte comme en 0.16.1 ; Lidl seul : rien à choisir.
+        assertEquals(listOf(RecipeChip.USER), ChipSelection().sourceChoices(SearchIndex(recipes.filter { it.source == RecipeSource.USER })))
+        assertEquals(emptyList<RecipeChip>(), ChipSelection().sourceChoices(SearchIndex(recipes.filter { it.source == RecipeSource.IMPORTED })))
+    }
+
     @Test fun sortLabels() {
-        assertEquals(listOf("A à Z", "Les mieux notées", "Les plus rapides"), RecipeSort.values().map { it.label(false) })
+        assertEquals(listOf("A à Z", "Par auteur", "Les mieux notées", "Les plus rapides"), RecipeSort.values().map { it.label(false) })
         assertEquals("Pertinence", RecipeSort.TITLE.label(true))
+        assertEquals("Par auteur", RecipeSort.AUTHOR.label(true))
         assertEquals("Les mieux notées", RecipeSort.RATING.label(true))
         I18n.select("fr")
+    }
+
+    private fun by(id: String, title: String, author: String, tags: List<String> = emptyList(), category: String = "Plats", source: RecipeSource = RecipeSource.USER) =
+        Recipe(id = id, title = title, category = category, author = author, tags = tags, source = source)
+
+    private val shelf = SearchIndex(listOf(
+        by("a", "Ragoût", "Zoé Martin"),
+        by("b", "Curry de lentilles", "Zoé Martin", listOf("Vegan")),
+        by("c", "Salade", "anna", listOf("Vegetarisch"), "Salades"),
+        by("d", "Brioche", "Anna", category = "Salades"),
+        by("e", "Purée", ""),
+        by("f", "Rôti", "Paul", listOf("Nicht vegetarisch")),
+        by("web-1", "Tarte", "Monsieur Cuisine Official", source = RecipeSource.IMPORTED),
+        by("web-2", "Soupe", "Monsieur Cuisine Official", source = RecipeSource.IMPORTED),
+    ))
+
+    private fun onShelf(s: ChipSelection, sort: RecipeSort, q: String = "") = s.select(shelf, q, sort, { emptyList() }, { emptyList() }).map { it.entry.id }
+
+    /** Auteurs de plusieurs recettes, sans l'auteur officiel ; un auteur choisi éteint les origines, et l'inverse. */
+    @Test fun authorsAreOfferedAndChosen() {
+        assertEquals(listOf("Zoé Martin" to 2), shelf.authors())
+        assertEquals(listOf("Zoé Martin" to 2, "anna" to 1, "Anna" to 1, "Paul" to 1), shelf.authors(min = 1))
+        assertEquals(emptyList<Pair<String, Int>>(), shelf.authors("Salades"))
+        val zoe = ChipSelection(user = true, quick = true).withAuthor("Zoé Martin")
+        assertEquals(ChipSelection(quick = true, author = "Zoé Martin"), zoe)
+        assertTrue(zoe.hasFilters && !zoe.isAll)
+        assertEquals(setOf("a", "b"), onShelf(zoe.copy(quick = false), RecipeSort.TITLE).toSet())
+        assertEquals(ChipSelection(quick = true, user = true), zoe.toggleOrigin(RecipeChip.USER))
+        assertEquals(ChipSelection(quick = true), zoe.withAuthor(""))
+        assertEquals(ChipSelection(author = "Paul"), ChipSelection(usage = RecipeChip.Kind.RECENT).withAuthor("Paul"))
+        // Le nom d'un auteur se cherche ; celui des recettes officielles, non.
+        assertEquals(setOf("a", "b"), onShelf(ChipSelection(), RecipeSort.TITLE, "zoe").toSet())
+        assertEquals(emptyList<String>(), onShelf(ChipSelection(), RecipeSort.TITLE, "official"))
+    }
+
+    @Test fun sortsByAuthorThenTitle() {
+        assertEquals(listOf("d", "c", "web-2", "web-1", "f", "b", "a", "e"), onShelf(ChipSelection(), RecipeSort.AUTHOR))
+    }
+
+    @Test fun vegetarianGoesByTheLabels() {
+        val veg = ChipSelection().tap(RecipeChip.VEGETARIAN)
+        assertEquals(setOf("b", "c"), onShelf(veg, RecipeSort.TITLE).toSet())
+        assertTrue(RecipeChip.VEGETARIAN in RecipeChip.list(shelf, null))
+        assertFalse(RecipeChip.VEGETARIAN in RecipeChip.list(index, null))
+        assertEquals(ChipSelection(), veg.tap(RecipeChip.VEGETARIAN))
     }
 }

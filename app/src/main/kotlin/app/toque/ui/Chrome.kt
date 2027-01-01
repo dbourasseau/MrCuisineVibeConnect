@@ -33,6 +33,8 @@ abstract class Screen(val a: MainActivity) {
     protected abstract fun build(): View
     open fun onShow() {}
     open fun onHide() {}
+    /** L'activité perd le premier plan, même si elle reste visible (dialogue Android). */
+    open fun onAppPause() {}
     open fun onSnapshot(s: Snapshot) {}
     open fun onEvent(e: MachineEvent) {}
     /** Le clavier virtuel s'ouvre ou se referme. */
@@ -516,7 +518,7 @@ class MachineBar(private val a: MainActivity) : FrameLayout(a) {
                 if (!v.ok && v.has(app.toque.core.machine.SafetyPolicy.HOT_BLEND)) {
                     val q = if (app.toque.core.robot.RobotProfiles.active.capabilities.measuresTemperature) tr("Le bol est à %d °C. Reprendre le mixage ?", s.actualTempC)
                         else tr("Ce robot ne mesure pas toujours la température du bol : Toque considère le contenu comme chaud. Reprendre le mixage ?")
-                    a.confirm(tr("Contenu chaud"), q, tr("Reprendre"), icon = Icon.Kind.THERMO) {
+                    a.confirmForJob(tr("Contenu chaud"), q, tr("Reprendre")) {
                         a.machine.resume(true) { a.refusal(it) }
                     }
                 } else a.refusal(v)

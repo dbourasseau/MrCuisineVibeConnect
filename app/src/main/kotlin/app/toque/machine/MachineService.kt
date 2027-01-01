@@ -157,7 +157,9 @@ class MachineService : Service() {
         val seated = if (real && learned.contains(BOWL_BIT_SEATED)) learned.getBoolean(BOWL_BIT_SEATED, true) else null
         val l = MachineLoop(
             transportFactory = factory,
-            config = ControllerConfig(requireBowl = prefs.requireBowl, invertBowl = prefs.invertBowl, hotRamp = prefs.hotRamp,
+            config = ControllerConfig(
+                staleIdleMs = if (real) prefs.robot.staleIdleMs else 1_500L,
+                requireBowl = prefs.requireBowl, invertBowl = prefs.invertBowl, hotRamp = prefs.hotRamp,
                 bowlAutoZero = prefs.bowlAutoZero, emptyBowlG = prefs.emptyBowlG, bowlBitSeated = seated),
             // Cadence du robot pour la vraie base ; la démo et le jumeau parlent comme le Connect.
             periodMs = if (mode == Prefs.Mode.HARDWARE) prefs.robot.framePeriodMs else RobotProfiles.MC_CONNECT.framePeriodMs,
@@ -205,7 +207,7 @@ class MachineService : Service() {
             a.scaleStable == b.scaleStable && a.scaleState == b.scaleState &&
             a.lidOpen == b.lidOpen && a.bowlDetected == b.bowlDetected &&
             a.bowlRemoved == b.bowlRemoved && a.bowlSenseKnown == b.bowlSenseKnown &&
-            a.bowlSenseInverted == b.bowlSenseInverted && a.motorOn == b.motorOn &&
+            a.bowlSenseInverted == b.bowlSenseInverted && a.motorOn == b.motorOn && a.bladeMoving == b.bladeMoving &&
             a.heaterOn == b.heaterOn && a.boardErrorCode == b.boardErrorCode &&
             a.firmware == b.firmware && a.rxHex == b.rxHex &&
             a.jobActive == b.jobActive && a.jobKind == b.jobKind && a.jobLabel == b.jobLabel &&

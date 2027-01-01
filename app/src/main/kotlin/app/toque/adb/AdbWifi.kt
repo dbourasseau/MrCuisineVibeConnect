@@ -92,7 +92,9 @@ object AdbWifi {
      */
     fun disableOnBoot(log: Logbook? = null) {
         if (chosenThisBoot) return
-        val r = shell("S=\$(getprop service.adb.tcp.port); P=\$(getprop persist.adb.tcp.port)\n" +
+        // Smart C1 seulement (carte R818) : son port USB passe en mode hôte sous Android, l'ADB par Wi-Fi est le seul accès.
+        val r = shell("case \"\$(getprop ro.board.platform) \$(getprop ro.hardware) \$(getprop ro.product.model)\" in *r818*|*R818*|*sun50i*|*peony*) exit 0 ;; esac\n" +
+            "S=\$(getprop service.adb.tcp.port); P=\$(getprop persist.adb.tcp.port)\n" +
             "if { [ -n \"\$P\" ] && [ \"\$P\" != -1 ]; } || { [ -n \"\$S\" ] && [ \"\$S\" != -1 ]; }; then\n" +
             "  setprop persist.adb.tcp.port -1; setprop service.adb.tcp.port -1; stop adbd; start adbd; echo RESET\n" +
             "fi", 8_000)

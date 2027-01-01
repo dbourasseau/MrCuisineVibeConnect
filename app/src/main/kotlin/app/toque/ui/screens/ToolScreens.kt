@@ -52,28 +52,31 @@ class DiagnosticsScreen(a: MainActivity) : Screen(a) {
         return root
     }
 
+    /** Largeur des libellés : le plus long de la langue (« Schüssel abgenommen » touchait sa valeur, #59). */
+    private val col = maxOf(16, listOf(tr("Liaison"), tr("Transport"), tr("Âge échantillon"), tr("Alerte"), tr("Moteur / chauffe"), tr("Régime"), tr("Température"), tr("Poids"), tr("Couvercle ouvert"), tr("Bol détecté"), tr("Bol retiré"), tr("Erreur base"), tr("Firmware base"), tr("Programme"), tr("Commande"), tr("Trames TX/RX")).maxOf { it.length }) + 1
+
     override fun onSnapshot(s: Snapshot) {
         fun yn(b: Boolean) = if (b) tr("oui") else tr("non")
         table.text = buildString {
-            append(tr("Liaison").padEnd(17)).append(s.link.label).append('\n')
-            append(tr("Transport").padEnd(17)).append(s.transportName.ifEmpty { "—" }).append(if (s.transportUp) " (" + tr("ouvert") + ")" else " (" + tr("fermé") + ")").append('\n')
-            append(tr("Âge échantillon").padEnd(17)).append(if (s.sampleAgeMs < 0) "—" else "${s.sampleAgeMs} ms").append('\n')
-            append(tr("Alerte").padEnd(17)).append(s.faultMessage.ifEmpty { tr("aucune") }).append('\n')
-            append(tr("Moteur / chauffe").padEnd(17)).append(yn(s.motorOn)).append(" / ").append(yn(s.heaterOn)).append('\n')
-            append(tr("Régime").padEnd(17))
+            append(tr("Liaison").padEnd(col)).append(s.link.label).append('\n')
+            append(tr("Transport").padEnd(col)).append(s.transportName.ifEmpty { "—" }).append(if (s.transportUp) " (" + tr("ouvert") + ")" else " (" + tr("fermé") + ")").append('\n')
+            append(tr("Âge échantillon").padEnd(col)).append(if (s.sampleAgeMs < 0) "—" else "${s.sampleAgeMs} ms").append('\n')
+            append(tr("Alerte").padEnd(col)).append(s.faultMessage.ifEmpty { tr("aucune") }).append('\n')
+            append(tr("Moteur / chauffe").padEnd(col)).append(yn(s.motorOn)).append(" / ").append(yn(s.heaterOn)).append('\n')
+            append(tr("Régime").padEnd(col))
             // Base qui ne mesure pas le régime lame en marche (issue #10) : la vitesse affichée est celle demandée.
             if (s.motorOn && s.rpm == 0 && s.speedLevel > 0) append(tr("non mesuré · vitesse demandée %d", s.speedLevel)).append("\n")
             else append(s.rpm).append(" ").append(tr("tr/min (niveau %d)", s.speedLevel)).append("\n")
-            append(tr("Température").padEnd(17)).append(s.actualTempC).append(" ").append(tr("°C (consigne %d °C)", s.targetTempC)).append("\n")
-            append(tr("Poids").padEnd(17)).append(s.weightG).append(" g · ").append(s.scaleState).append(if (s.scaleStable) " · " + tr("stable") else "").append('\n')
-            append(tr("Couvercle ouvert").padEnd(17)).append(yn(s.lidOpen)).append('\n')
-            append(tr("Bol détecté").padEnd(17)).append(yn(s.bowlDetected)).append('\n')
-            append(tr("Bol retiré").padEnd(17)).append(yn(s.bowlRemoved)).append('\n')
-            append(tr("Erreur base").padEnd(17)).append(if (s.boardErrorCode == 0) tr("aucune") else "${s.boardErrorCode} · ${RobotProfiles.active.validator.errorMessage(s.boardErrorCode)}").append('\n')
-            append(tr("Firmware base").padEnd(17)).append(s.firmware).append('\n')
-            append(tr("Programme").padEnd(17)).append(s.jobLabel.ifEmpty { "—" }).append(' ').append(s.jobState).append('\n')
-            append(tr("Commande").padEnd(17)).append(s.wireOperation).append(" v").append(s.wireSpeed).append(" t").append(s.wireTempLevel).append('\n')
-            append(tr("Trames TX/RX").padEnd(17)).append(s.txFrames).append(" / ").append(s.rxFrames).append(" · ").append(tr("invalides %d", s.invalidFrames))
+            append(tr("Température").padEnd(col)).append(s.actualTempC).append(" ").append(tr("°C (consigne %d °C)", s.targetTempC)).append("\n")
+            append(tr("Poids").padEnd(col)).append(s.weightG).append(" g · ").append(s.scaleState).append(if (s.scaleStable) " · " + tr("stable") else "").append('\n')
+            append(tr("Couvercle ouvert").padEnd(col)).append(yn(s.lidOpen)).append('\n')
+            append(tr("Bol détecté").padEnd(col)).append(yn(s.bowlDetected)).append('\n')
+            append(tr("Bol retiré").padEnd(col)).append(yn(s.bowlRemoved)).append('\n')
+            append(tr("Erreur base").padEnd(col)).append(if (s.boardErrorCode == 0) tr("aucune") else "${s.boardErrorCode} · ${RobotProfiles.active.validator.errorMessage(s.boardErrorCode)}").append('\n')
+            append(tr("Firmware base").padEnd(col)).append(s.firmware).append('\n')
+            append(tr("Programme").padEnd(col)).append(s.jobLabel.ifEmpty { "—" }).append(' ').append(s.jobState).append('\n')
+            append(tr("Commande").padEnd(col)).append(s.wireOperation).append(" v").append(s.wireSpeed).append(" t").append(s.wireTempLevel).append('\n')
+            append(tr("Trames TX/RX").padEnd(col)).append(s.txFrames).append(" / ").append(s.rxFrames).append(" · ").append(tr("invalides %d", s.invalidFrames))
         }
         frames.text = "TX " + s.txHex.ifEmpty { "—" } + "\n\nRX " + s.rxHex.ifEmpty { "—" }
     }

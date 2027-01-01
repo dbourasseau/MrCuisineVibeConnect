@@ -75,6 +75,8 @@ class ControllerConfig(
     val freshMs: Long = 800,
     /** Au-delà, la liaison est considérée perdue et tout s'arrête. */
     val staleMs: Long = 1_500,
+    /** Au repos (aucun programme actif/en pause, ni Turbo) : délai avant perte de liaison (4 s sur R818). */
+    val staleIdleMs: Long = staleMs,
     /** Échantillons valides consécutifs exigés avant d'autoriser une commande. */
     val armingSamples: Int = 3,
     /** Délai maximal pour observer l'arrêt du moteur après un STOP. */
@@ -209,6 +211,8 @@ class MachineController(
     private var lastMotionAtMs = Long.MIN_VALUE / 4
     /** La base a déjà mesuré un régime lame non nul : sinon, le bit moteur est le seul signe d'arrêt. */
     private var rpmMeasured = false
+    /** Au dernier échantillon, la lame tournait ou venait de s'arrêter ([stopSettleMs], [WEIGHT_SETTLE_MS]) : son poids ne vaut rien. */
+    private var bladeMoving = false
 
     var txFrames = 0L
         private set
@@ -224,7 +228,9 @@ class MachineController(
             return lastTxHexCached
         }
 
-    private class Barrier(val afterSeq: Long, val sinceMs: Long)
+    private class Barrier(val afterSeq: Long, val afterTxId: Long, val sinceMs: Long)
+
+    private fun newBarrier(now: Long) = Barrier(seq, codec.lastTxId, now)
 
     private inner class ActiveJob(var spec: JobSpec, now: Long) {
         var state = JobState.STARTING
@@ -232,8 +238,14 @@ class MachineController(
         var phaseElapsed = 0L
         var totalElapsed = 0L
         var lastUpdate = now
-        var barrier: Barrier? = Barrier(seq, now)
+        var barrier: Barrier? = newBarrier(now)
         var waitingStop: Barrier? = null
+        /** Smart : attente de l'accusé de la trame active émise après [runAfterTxId]. */
+        var awaitingRunSince: Long? = null
+        var runAfterTxId = 0L
+        /** État final voulu une fois STOPPING acquitté (FINISHED ou ABORTED). */
+        var pendingEndState = JobState.FINISHED
+        var pendingEndReason = ""
         var pauseReason: PauseReason? = null
         var pausedAt = 0L
         var endReason = ""
@@ -271,11 +283,13 @@ class MachineController(
     val discardedBytes: Long get() = parser.discardedBytes
 
     private fun onFrame(raw: ByteArray) {
+        val stopAcksBefore = codec.stopAcks
         val t = try {
             codec.decodeRx(raw)
         } catch (e: MccProtocolException) {
             return
         }
+        val stopAcked = codec.stopAcks > stopAcksBefore
         val now = clock.nowMs()
         if (t.motorOn || t.actualRpm > 0) lastMotionAtMs = now
         if (t.actualRpm > 0) rpmMeasured = true
@@ -283,16 +297,23 @@ class MachineController(
         rxFrames++
         latest = t
         latestAtMs = now
+        bladeMoving = !t.motorStopped || now - lastMotionAtMs < maxOf(stopSettleMs(), WEIGHT_SETTLE_MS)
         bowl.onSample(t, now)
 
+        val armSampleOk = if (codec.requiresCommandAck) stopAcked && t.motorStopped && !t.heaterOn && !t.errorDetected
+            else t.motorStopped && !t.heaterOn
         when (link) {
             LinkState.OFFLINE, LinkState.LOST -> {
-                armingCount = 1
+                armingCount = if (!codec.requiresCommandAck || armSampleOk) 1 else 0
                 setLink(LinkState.ARMING)
             }
             LinkState.ARMING -> {
-                armingCount++
-                if (armingCount >= config.armingSamples && t.motorStopped && !t.heaterOn) setLink(LinkState.READY)
+                if (armSampleOk) {
+                    armingCount++
+                    if (armingCount >= config.armingSamples) setLink(LinkState.READY)
+                } else if (codec.requiresCommandAck) {
+                    armingCount = 0
+                }
             }
             LinkState.READY -> Unit
         }
@@ -339,6 +360,7 @@ class MachineController(
             this.codec = codec
             parser = codec.newRxParser()
         }
+        codec.resetAckState()
         parser.reset()
     }
 
@@ -361,10 +383,13 @@ class MachineController(
     /** À appeler à chaque trame (100 ms Connect, 200 ms Smart) : met à jour l'état et renvoie la trame à émettre. */
     fun tick(): ByteArray {
         val now = clock.nowMs()
-        if ((link == LinkState.READY || link == LinkState.ARMING) && now - latestAtMs > config.staleMs) {
-            if (!standby || job?.active == true || turboStartedAt != null) {
+        val j0 = job
+        val strictComms = busy || j0?.waitingStop != null || j0?.barrier != null
+        val staleLimit = if (strictComms) config.staleMs else config.staleIdleMs
+        if ((link == LinkState.READY || link == LinkState.ARMING) && now - latestAtMs > staleLimit) {
+            if (!standby || strictComms) {
                 setLink(LinkState.LOST)
-                if (job?.active == true || turboStartedAt != null)
+                if (strictComms)
                     raiseFault(FaultCode.COMM_LOST, tr("Plus de réponse de la base moteur : tout est arrêté"))
             }
         }
@@ -527,8 +552,9 @@ class MachineController(
             v += SafetyPolicy.checkSetting(j.phase.setting, j.spec.kind, j.spec.accessory, actualTemp(), j.spec.hotBlendConfirmed)
         if (v.isNotEmpty()) return Verdict.refuse(v)
         j.state = JobState.STARTING
-        j.barrier = Barrier(seq, now)
+        j.barrier = newBarrier(now)
         j.waitingStop = null
+        j.awaitingRunSince = null
         j.pauseReason = null
         j.lastUpdate = now
         return Verdict.OK
@@ -550,21 +576,34 @@ class MachineController(
             // Démarrage, reprise ou pause : la phase suivante partira comme partait le préchauffage.
             j.phaseIndex++
             j.phaseElapsed = 0
-            startPhaseTimer(j)
+            startPhaseTimer(j, now)
             emit(EventType.PHASE_CHANGED, j.spec.label)
         }
         return Verdict.OK
     }
 
-    /** Arrêt demandé par l'utilisateur. Toujours accepté. */
+    /** Arrêt demandé par l'utilisateur. Toujours accepté ; idempotent pendant STOPPING. */
     fun stop(): Verdict {
+        val now = clock.nowMs()
         turboStartedAt = null
         val j = job ?: return Verdict.OK
-        if (!j.ended && j.state != JobState.STOPPING) {
+        if (j.ended) return Verdict.OK
+        if (codec.requiresCommandAck) {
+            if (j.state != JobState.STOPPING) {
+                j.state = JobState.STOPPING
+                j.pendingEndState = JobState.ABORTED
+                j.pendingEndReason = tr("Arrêté")
+                j.waitingStop = null
+                j.awaitingRunSince = null
+                j.barrier = newBarrier(now)
+            }
+            return Verdict.OK
+        }
+        if (j.state != JobState.STOPPING) {
             j.state = JobState.ABORTED
             j.endReason = tr("Arrêté")
             emit(EventType.JOB_ABORTED, tr("Arrêté"))
-        } else if (j.state == JobState.STOPPING) {
+        } else {
             j.state = JobState.FINISHED
         }
         noteEnd(j)
@@ -612,14 +651,24 @@ class MachineController(
         if (v.isNotEmpty()) return Verdict.refuse(v)
         j.spec = spec
         // Changement de sens, ou passage entre chauffe avec et sans mélange : par un arrêt confirmé.
-        if ((s.direction != old.direction || s.operation != old.operation) && j.state == JobState.RUNNING) j.waitingStop = Barrier(seq, now)
+        if ((s.direction != old.direction || s.operation != old.operation) && j.state == JobState.RUNNING) {
+            j.awaitingRunSince = null
+            j.waitingStop = newBarrier(now)
+        } else if (codec.requiresCommandAck && j.state == JobState.RUNNING && j.waitingStop == null) {
+            j.runAfterTxId = codec.lastTxId
+            j.awaitingRunSince = now
+        }
         return Verdict.OK
     }
 
     fun turboPress(accessory: Accessory = Accessory.BLADE): Verdict {
         val now = clock.nowMs()
         val j = job
-        if (j != null && !j.ended) return Verdict.refuse("busy", tr("Arrêtez d'abord le programme en cours"))
+        if (j != null && !j.ended) {
+            if (j.state == JobState.STOPPING && j.pendingEndState == JobState.ABORTED)
+                return Verdict.refuse("moving", tr("Attendez l'arrêt complet du moteur"))
+            return Verdict.refuse("busy", tr("Arrêtez d'abord le programme en cours"))
+        }
         val v = ArrayList(baseChecks(now))
         val t = latest
         // Base sans mesure du régime (Smart, SKMC 1100 A1) : on attend aussi stopSettleMs() après le dernier écho
@@ -724,7 +773,8 @@ class MachineController(
 
     private fun barrierMet(b: Barrier, now: Long): Boolean {
         val t = latest ?: return false
-        return seq > b.afterSeq && fresh(now) && t.motorStopped && now - lastMotionAtMs >= stopSettleMs()
+        val acked = if (codec.requiresCommandAck) codec.lastAckedStopTxId > b.afterTxId && !t.heaterOn else seq > b.afterSeq
+        return acked && fresh(now) && t.motorStopped && now - lastMotionAtMs >= stopSettleMs()
     }
 
     private fun updateJob(now: Long) {
@@ -733,11 +783,11 @@ class MachineController(
         j.lastUpdate = now
         when (j.state) {
             JobState.STARTING -> {
-                val b = j.barrier ?: Barrier(seq, now).also { j.barrier = it }
+                val b = j.barrier ?: newBarrier(now).also { j.barrier = it }
                 if (barrierMet(b, now)) {
                     j.barrier = null
                     if (!enterPhase(j, now)) return
-                    startPhaseTimer(j)
+                    startPhaseTimer(j, now)
                     j.state = JobState.RUNNING
                     if (j.everStarted) emit(EventType.JOB_RESUMED, j.spec.label)
                     else emit(EventType.JOB_STARTED, j.spec.label)
@@ -748,6 +798,17 @@ class MachineController(
             }
             JobState.RUNNING -> {
                 val ws = j.waitingStop
+                val awaitRun = j.awaitingRunSince
+                if (ws == null && awaitRun != null) {
+                    if (codec.lastAckedRunTxId > j.runAfterTxId) {
+                        j.awaitingRunSince = null
+                    } else if (now - awaitRun > config.stopTimeoutMs) {
+                        raiseFault(FaultCode.STOP_TIMEOUT, tr("La base n'a pas confirmé la commande : tout est arrêté"))
+                        return
+                    } else {
+                        return
+                    }
+                }
                 // Programme à étapes de l'appli d'origine : l'arrêt confirmé avant un changement de
                 // sens (ajouté par Toque), ou un repos prolongé jusqu'à l'arrêt de la lame, ne
                 // raccourcit pas la dernière étape.
@@ -762,6 +823,10 @@ class MachineController(
                     if (barrierMet(ws, now)) {
                         j.waitingStop = null
                         if (!enterPhase(j, now)) return
+                        if (codec.requiresCommandAck && !j.phase.setting.isRest) {
+                            j.runAfterTxId = codec.lastTxId
+                            j.awaitingRunSince = now
+                        }
                     } else if (now - ws.sinceMs > config.stopTimeoutMs) {
                         raiseFault(FaultCode.STOP_TIMEOUT, tr("Le moteur ne s'arrête pas entre deux phases"))
                         return
@@ -771,21 +836,25 @@ class MachineController(
                 }
                 if (j.totalElapsed >= j.spec.totalMs) {
                     j.state = JobState.STOPPING
-                    j.barrier = Barrier(seq, now)
+                    j.pendingEndState = JobState.FINISHED
+                    j.pendingEndReason = tr("Terminé")
+                    j.barrier = newBarrier(now)
                     return
                 }
                 if (ws == null && (j.phaseElapsed >= j.phase.durationMs || temperatureReached(j, now))) advancePhase(j, now)
             }
             JobState.STOPPING -> {
-                val b = j.barrier ?: Barrier(seq, now).also { j.barrier = it }
+                val b = j.barrier ?: newBarrier(now).also { j.barrier = it }
                 if (barrierMet(b, now)) {
-                    j.state = JobState.FINISHED
-                    j.endReason = tr("Terminé")
+                    val endState = j.pendingEndState
+                    j.state = endState
+                    j.endReason = j.pendingEndReason.ifEmpty { tr("Terminé") }
                     noteEnd(j)
-                    emit(EventType.JOB_FINISHED, j.spec.label)
+                    if (endState == JobState.ABORTED) emit(EventType.JOB_ABORTED, j.endReason)
+                    else emit(EventType.JOB_FINISHED, j.spec.label)
                 } else if (now - b.sinceMs > config.stopTimeoutMs) {
-                    j.state = JobState.FINISHED
-                    j.endReason = tr("Terminé")
+                    j.state = JobState.ABORTED
+                    j.endReason = tr("Le moteur ne s'est pas arrêté à la fin du programme")
                     noteEnd(j)
                     raiseFault(FaultCode.STOP_TIMEOUT, tr("Le moteur ne s'est pas arrêté à la fin du programme"))
                 }
@@ -815,13 +884,19 @@ class MachineController(
     }
 
     /** Minuterie de la phase qui commence (temps restant ou valeur fixe), et premier échantillon attendu. */
-    private fun startPhaseTimer(j: ActiveJob) {
+    private fun startPhaseTimer(j: ActiveJob, now: Long) {
         j.phaseSeq = seq
         j.phase.setting.let { if (!it.isRest && it.speed > 0) j.lastMovingDir = it.direction }
         j.timerS = when (val t = j.phase.timer) {
             PhaseTimer.Total -> ((j.spec.totalMs + 999) / 1000).toInt()
             PhaseTimer.Remaining -> (((j.spec.totalMs - j.totalElapsed).coerceAtLeast(0) + 999) / 1000).toInt()
             is PhaseTimer.Fixed -> t.seconds
+        }
+        if (codec.requiresCommandAck && !j.phase.setting.isRest) {
+            j.runAfterTxId = codec.lastTxId
+            j.awaitingRunSince = now
+        } else {
+            j.awaitingRunSince = null
         }
     }
 
@@ -872,7 +947,7 @@ class MachineController(
         if (next >= phases.size) {
             if (!j.spec.cyclic) {
                 j.state = JobState.STOPPING
-                j.barrier = Barrier(seq, now)
+                j.barrier = newBarrier(now)
                 return
             }
             next = 0
@@ -894,10 +969,10 @@ class MachineController(
         j.phaseIndex = next
         j.phaseElapsed = 0
         val operationChange = !cur.isRest && !nxt.isRest && cur.operation != nxt.operation
-        startPhaseTimer(j)
+        startPhaseTimer(j, now)
         when {
-            nxt.isRest && !cur.isRest -> j.waitingStop = Barrier(seq, now)
-            directionChange || operationChange -> j.waitingStop = Barrier(seq, now)
+            nxt.isRest && !cur.isRest -> { j.awaitingRunSince = null; j.waitingStop = newBarrier(now) }
+            directionChange || operationChange -> { j.awaitingRunSince = null; j.waitingStop = newBarrier(now) }
             // Même sens : on passe directement au réglage suivant, après l'avoir revérifié
             // (le contenu a pu chauffer pendant la phase précédente).
             !nxt.isRest -> if (!enterPhase(j, now)) return
@@ -910,6 +985,7 @@ class MachineController(
         j.pauseReason = reason
         j.pausedAt = now
         j.waitingStop = null
+        j.awaitingRunSince = null
         j.barrier = null
         emit(EventType.JOB_PAUSED, detail ?: reason.label)
     }
@@ -957,6 +1033,8 @@ class MachineController(
         const val KNEAD_COUNTS_MS = 30_000L
         /** Attente après arrêt quand la base n'a jamais mesuré de régime lame (comme le Smart). */
         const val NO_RPM_STOP_SETTLE_MS = 2_000L
+        /** Lame arrêtée, le poids peut mettre un instant à revenir du 0 g : pas de pesée avant ce délai. */
+        const val WEIGHT_SETTLE_MS = 1_000L
     }
 
     fun snapshot(): Snapshot {
@@ -994,6 +1072,7 @@ class MachineController(
             bowlSenseKnown = bowl.bowlBitSeated != null,
             bowlSenseInverted = bowl.bowlBitSeated == false,
             motorOn = t?.motorOn ?: false,
+            bladeMoving = bladeMoving,
             heaterOn = t?.heaterOn ?: false,
             boardErrorCode = if (t?.errorDetected == true) t.errorCode else 0,
             firmware = t?.firmwareVersion ?: 0,
